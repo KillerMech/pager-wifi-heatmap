@@ -1,0 +1,4 @@
+WigleWifi-1.6,appRelease=2.1.0,model=pineapplepager
+MAC,Frequency,SSID,RSSI,CurrentLongitude,CurrentLatitude,FirstSeen,Channel,AuthMode,AltitudeMeters,AccuracyMeters,RCOIs,MfgrId,Type,Notes
+AA:AA:AA:AA:AA:AA,2412,DriftNet,-50,-77.29,38.63,2026-08-09 17:48:47,1,[WPA2-PSK-CCMP128],10,2.5,,,WIFI,hello
+BB:BB:BB:BB:BB:BB,5785,,-88,-77.30,38.64,2026-08-09 17:49:00,157,[OPEN],10,2.5,,,WIFI,

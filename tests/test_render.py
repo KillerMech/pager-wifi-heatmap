@@ -1,0 +1,166 @@
+"""Tests for the HTML/PNG renderers and the CLI."""
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from heatmap.cli import main
+from heatmap.render_html import render_html
+from heatmap.render_png import render_png
+from heatmap.wigle_csv import load_observations
+
+FIXTURES = Path(__file__).parent / "fixtures"
+REAL = FIXTURES / "netrider-20261227.csv"
+CLASSIC = FIXTURES / "classic-sample.csv"
+
+
+@pytest.fixture(scope="module")
+def df():
+    loaded, _ = load_observations([REAL])
+    return loaded
+
+
+# ---------------------------------------------------------------------------
+# PNG renderer (offline: no basemap, no network)
+# ---------------------------------------------------------------------------
+
+def test_render_png_offline(tmp_path, df):
+    out = tmp_path / "map.png"
+    stats = render_png(df, out, basemap=False, width=600, dpi=100)
+    assert out.exists()
+    assert out.stat().st_size > 3000
+    with Image.open(out) as im:
+        assert im.size[0] == 600
+        assert im.size[1] > 100
+    assert stats["basemap"] if "basemap" in stats else True
+    assert stats["tiles"] == 0
+
+
+def test_render_png_density_mode(tmp_path, df):
+    out = tmp_path / "map-density.png"
+    render_png(df, out, basemap=False, mode="density", width=600, dpi=100)
+    assert out.exists() and out.stat().st_size > 3000
+
+
+def test_render_png_empty_raises(tmp_path, df):
+    with pytest.raises(ValueError):
+        render_png(df.iloc[0:0], tmp_path / "nope.png", basemap=False)
+
+
+# ---------------------------------------------------------------------------
+# HTML renderer
+# ---------------------------------------------------------------------------
+
+def _extract_data(html: str) -> dict:
+    m = re.search(r"^const DATA = (.+);$", html, re.MULTILINE)
+    assert m, "embedded DATA payload not found"
+    return json.loads(m.group(1))
+
+
+def test_render_html_payload(tmp_path, df):
+    out = tmp_path / "map.html"
+    metas = [{"src": str(REAL), "rows": 28, "rows_ble": 0, "rows_nofix": 0,
+              "dialect": "netrider"}]
+    render_html(df, out, metas=metas, title="Unit Test Map", command="heatmap render ...")
+    html = out.read_text(encoding="utf-8")
+    assert out.exists()
+
+    data = _extract_data(html)
+    assert data["meta"]["title"] == "Unit Test Map"
+    assert data["meta"]["n_obs"] == 28
+    assert len(data["obs"]) == 28
+    assert "StMary212" in data["ssids"]
+    assert "94:FF:06:02:C1:63" in data["bssids"]
+    assert "[WPA2-802.1X-CCMP128]" in data["auths"]
+
+    # Observation row layout: 13 fields, sane values.
+    row = data["obs"][0]
+    assert len(row) == 13
+    ts, bi, si, ai, rssi, ch, freq, lat, lon, alt, acc, band, enc = row
+    assert data["bssids"][bi] == "4E:D7:4A:21:25:F9"
+    assert data["ssids"][si] == ""
+    assert rssi == -96
+    assert ch == 157 and freq == 5785
+    assert 38.0 < lat < 39.0 and -78.0 < lon < -77.0
+    assert band == 1  # "5" GHz
+    assert enc & 8  # wpa2 bit set (802.1X enterprise too)
+
+    # UI scaffolding present.
+    for needle in ("leaflet", "leaflet.heat", "Download PNG", "Unit Test Map",
+                   "Coverage intensity", "Mean signal"):
+        assert needle in html
+
+
+def test_render_html_never_leaks_passwords(tmp_path):
+    # The classic dialect fixture carries P:secret123;; the parser drops it,
+    # so it must not appear anywhere in the rendered HTML.
+    cdf, _ = load_observations([CLASSIC])
+    out = tmp_path / "map.html"
+    render_html(cdf, out, title="Classic")
+    html = out.read_text(encoding="utf-8")
+    assert "secret123" not in html
+
+
+def test_render_html_empty_raises(tmp_path, df):
+    with pytest.raises(ValueError):
+        render_html(df.iloc[0:0], tmp_path / "nope.html")
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def test_cli_inspect(capsys):
+    rc = main(["inspect", str(REAL)])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "TOTAL" in out
+    assert "28" in out
+    assert "StMary" in out  # top-AP listing
+
+
+def test_cli_render_both(tmp_path, capsys):
+    rc = main(["render", str(REAL), "-o", str(tmp_path), "--no-basemap",
+               "--width", "600", "--title", "CLI Test"])
+    capsys.readouterr()
+    assert rc == 0
+    assert (tmp_path / "map.html").exists()
+    assert (tmp_path / "map.png").exists()
+    assert (tmp_path / "stats.txt").exists()
+
+
+def test_cli_render_filters(tmp_path, capsys):
+    rc = main(["render", str(REAL), "-o", str(tmp_path), "--png-only",
+               "--no-basemap", "--width", "600",
+               "--band", "6", "--enc", "wpa3", "--ssid-regex", ".*"])
+    capsys.readouterr()
+    assert rc == 0  # 3A:88 hidden WPA3-SAE row survives all three filters
+
+    rc = main(["render", str(REAL), "-o", str(tmp_path), "--png-only",
+               "--no-basemap", "--band", "2.4", "--enc", "open"])
+    capsys.readouterr()
+    assert rc == 2  # no 2.4 GHz open networks in this session
+
+
+def test_cli_render_missing_input(tmp_path, capsys):
+    rc = main(["render", str(tmp_path / "nope.csv"), "-o", str(tmp_path)])
+    capsys.readouterr()
+    assert rc == 2
+
+
+def test_cli_merge(tmp_path, capsys):
+    merged = tmp_path / "merged.csv"
+    rc = main(["merge", str(REAL), str(FIXTURES / "netrider-drift.csv"),
+               "-o", str(merged)])
+    capsys.readouterr()
+    assert rc == 0
+    text = merged.read_text(encoding="utf-8")
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    # Exactly one magic line and one header line.
+    assert sum(ln.startswith("WigleWifi-") for ln in lines) == 1
+    assert sum(ln.startswith("MAC,") for ln in lines) == 1
+    df, _ = load_observations([merged])
+    assert len(df) == 30  # 28 real + 2 drift

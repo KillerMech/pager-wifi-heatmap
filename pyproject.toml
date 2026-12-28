@@ -1,0 +1,32 @@
+[project]
+name = "pager-wifi-heatmap"
+version = "0.1.0"
+description = "WiFi AP heatmap rendering for WiFi Pineapple Pager wardriving loot (NetRider / WigleWifi CSV)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pandas>=2.2",
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "matplotlib>=3.8",
+    "pillow>=10.2",
+    "requests>=2.31",
+]
+
+[project.scripts]
+heatmap = "heatmap.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["heatmap"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

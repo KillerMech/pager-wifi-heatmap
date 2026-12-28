@@ -1,0 +1,4 @@
+WigleWifi-1.6,appRelease=2.1.0,model=pineapplepager
+MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,RCOIs,MfgrId,Type
+CC:CC:CC:CC:CC:CC,"BleOnly",Misc [LE],2026-12-27 21:21:49,0,,-102,38.6383743,-77.2995588,77.12,3.00,,,BLE
+DD:DD:DD:DD:DD:DD,"WifiNet",[WPA2-PSK-CCMP128],2026-12-27 21:21:50,6,2437,-60,38.6383743,-77.2995588,77.12,3.00,,,WIFI

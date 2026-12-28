@@ -1,0 +1,648 @@
+"""Interactive HTML heatmap rendering (Leaflet + leaflet.heat).
+
+Produces a single self-contained HTML file: all survey data is embedded as a
+compact JSON payload (dictionary-encoded SSIDs/BSSIDs/AuthModes, per-observation
+rows), Leaflet and the heat plugin load from CDN (same network requirement as
+the map tiles themselves), and filters run client-side for instant feedback.
+
+The companion ``map.png`` produced by :mod:`heatmap.render_png` is linked from
+the sidebar's download button (relative path).
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pandas as pd
+
+from . import __version__
+from .model import BANDS, ENC_BITS, ENC_LABELS, data_bounds
+
+# Observation row layout (kept in sync with the JS below).
+_TS, _BSSID, _SSID, _AUTH, _RSSI, _CH, _FREQ, _LAT, _LON, _ALT, _ACC, _BAND, _ENC = range(13)
+
+
+def build_payload(df: pd.DataFrame, metas: list[dict], title: str, command: str = "") -> dict:
+    """Build the compact JSON payload embedded in the HTML."""
+    ssids: dict[str, int] = {}
+    bssids: dict[str, int] = {}
+    auths: dict[str, int] = {}
+
+    def _idx(table: dict, value) -> int:
+        key = value if value is not None else ""
+        if key not in table:
+            table[key] = len(table)
+        return table[key]
+
+    band_idx = {b: i for i, b in enumerate(BANDS)}
+    obs: list[list] = []
+    enc_present: set[str] = set()
+    bands_present: set[str] = set()
+    hidden = 0
+    for row in df.itertuples(index=False):
+        ssid = row.ssid or ""
+        if not ssid:
+            hidden += 1
+        mask = 0
+        for flag in row.enc:
+            enc_present.add(flag)
+            mask |= ENC_BITS.get(flag, 0)
+        if pd.notna(row.band):
+            bands_present.add(str(row.band))
+        obs.append([
+            int(row.ts),
+            _idx(bssids, row.bssid),
+            _idx(ssids, ssid),
+            _idx(auths, row.auth),
+            int(row.rssi) if pd.notna(row.rssi) else -100,
+            None if pd.isna(row.ch) else int(row.ch),
+            None if pd.isna(row.freq) else int(row.freq),
+            round(float(row.lat), 6),
+            round(float(row.lon), 6),
+            None if pd.isna(row.alt) else round(float(row.alt), 1),
+            None if pd.isna(row.acc) else round(float(row.acc), 1),
+            band_idx.get(str(row.band), -1) if pd.notna(row.band) else -1,
+            mask,
+        ])
+
+    lon_min, lat_min, lon_max, lat_max = data_bounds(df, pad_m=0, pad_frac=0.0)
+    lat_c = (lat_min + lat_max) / 2.0
+    t_min = int(df["ts"].min())
+    t_max = int(df["ts"].max())
+    if t_max <= t_min:
+        t_min -= 60
+        t_max += 60
+
+    return {
+        "meta": {
+            "title": title,
+            "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+            "tool": f"pager-wifi-heatmap {__version__}",
+            "command": command,
+            "t_min": t_min,
+            "t_max": t_max,
+            "lat_min": lat_min,
+            "lat_max": lat_max,
+            "lon_min": lon_min,
+            "lon_max": lon_max,
+            "lat_c": lat_c,
+            "n_obs": len(obs),
+            "n_aps": len(bssids),
+            "n_ssids": len([s for s in ssids if s]),
+            "hidden_obs": hidden,
+            "rssi_min": int(df["rssi"].min()),
+            "rssi_max": int(df["rssi"].max()),
+            "enc_present": sorted(enc_present),
+            "bands_present": sorted(bands_present),
+            "sources": [
+                {
+                    "name": Path(m["src"]).name,
+                    "rows": m.get("rows", 0),
+                    "ble": m.get("rows_ble", 0),
+                    "nofix": m.get("rows_nofix", 0),
+                    "dialect": m.get("dialect", "?"),
+                }
+                for m in metas
+            ],
+        },
+        "ssids": [s for s, _ in sorted(ssids.items(), key=lambda kv: kv[1])],
+        "bssids": [b for b, _ in sorted(bssids.items(), key=lambda kv: kv[1])],
+        "auths": [a for a, _ in sorted(auths.items(), key=lambda kv: kv[1])],
+        "obs": obs,
+    }
+
+
+def render_html(
+    df: pd.DataFrame,
+    out_path: str | Path,
+    metas: list[dict] | None = None,
+    title: str = "WiFi AP heatmap",
+    command: str = "",
+) -> Path:
+    """Render *df* to a self-contained interactive HTML map at *out_path*."""
+    if df.empty:
+        raise ValueError("cannot render an empty DataFrame")
+    payload = build_payload(df, metas or [], title, command)
+    data_json = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+    # Safe inside a <script> block.
+    data_json = data_json.replace("</", "<\\/")
+    html = (_TEMPLATE
+            .replace("@@TITLE@@", _esc_html(title))
+            .replace("@@DATA_JSON@@", data_json)
+            .replace("@@VERSION@@", __version__))
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(html, encoding="utf-8")
+    return out_path
+
+
+def _esc_html(s: str) -> str:
+    return (s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+             .replace('"', "&quot;"))
+
+
+_TEMPLATE = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>@@TITLE@@</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
+<style>
+  :root { --sb-w: 330px; --accent: #1a7f37; --border: #d8dde3; --muted: #667; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; font: 13px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; color: #1c2733; }
+  body { display: flex; }
+  #sidebar { width: var(--sb-w); min-width: var(--sb-w); height: 100%; overflow-y: auto;
+             border-right: 1px solid var(--border); background: #fafbfc; padding: 12px 14px 24px;
+             transition: margin-left .18s ease; }
+  body.collapsed #sidebar { margin-left: calc(-1 * var(--sb-w)); }
+  #map { flex: 1; height: 100%; }
+  #toggle { position: fixed; top: 10px; left: 10px; z-index: 1200; width: 34px; height: 34px;
+            border: 1px solid var(--border); border-radius: 8px; background: #fff; cursor: pointer;
+            font-size: 16px; line-height: 1; box-shadow: 0 1px 4px rgba(0,0,0,.15); }
+  body:not(.collapsed) #toggle { left: calc(var(--sb-w) + 10px); }
+  h1 { font-size: 15px; margin: 2px 0 2px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+       margin: 14px 0 6px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 11px; }
+  section { margin-bottom: 4px; }
+  label { display: block; margin: 3px 0; cursor: default; }
+  input[type="search"], select { width: 100%; padding: 5px 7px; border: 1px solid var(--border);
+       border-radius: 6px; font: inherit; }
+  input[type="range"] { width: 100%; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .row label { display: flex; align-items: center; gap: 4px; margin: 0; }
+  .chip { display: inline-block; padding: 0 5px; border-radius: 8px; background: #eef1f4;
+          font-size: 10px; color: #445; }
+  #ap-list { max-height: 34vh; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px;
+             background: #fff; }
+  .ap { padding: 5px 8px; border-bottom: 1px solid #eef1f4; cursor: pointer; }
+  .ap:last-child { border-bottom: none; }
+  .ap:hover { background: #f0f7ff; }
+  .ap.sel { background: #e2efda; }
+  .ap .name { font-weight: 600; }
+  .ap .meta { color: var(--muted); font-size: 11px; }
+  #ap-info { border: 1px solid var(--border); border-radius: 8px; background: #fff; padding: 8px 10px; }
+  #ap-info table { border-collapse: collapse; width: 100%; }
+  #ap-info td { padding: 1px 4px 1px 0; vertical-align: top; font-size: 12px; }
+  #ap-info td:first-child { color: var(--muted); white-space: nowrap; }
+  .btn { display: inline-block; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border);
+         background: #fff; cursor: pointer; text-decoration: none; color: #1c2733; font: inherit; }
+  .btn:hover { background: #f0f7ff; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  footer { margin-top: 16px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  details { margin-top: 10px; }
+  summary { cursor: pointer; color: var(--muted); }
+  table.src { border-collapse: collapse; width: 100%; margin-top: 6px; }
+  table.src td, table.src th { border-bottom: 1px solid #eef1f4; padding: 2px 4px; font-size: 11px;
+                               text-align: left; }
+  #stats { margin-bottom: 2px; }
+  #err { color: #b00020; font-weight: 600; }
+</style>
+</head>
+<body>
+<button id="toggle" title="Toggle sidebar">&#9776;</button>
+<aside id="sidebar">
+  <header>
+    <h1 id="title">@@TITLE@@</h1>
+    <div id="stats" class="muted small"></div>
+    <div id="err"></div>
+  </header>
+
+  <section>
+    <h2>Search</h2>
+    <input id="q" type="search" placeholder="SSID or BSSID substring&hellip;" autocomplete="off">
+  </section>
+
+  <section>
+    <h2>Band</h2>
+    <div class="row" id="band-checks">
+      <label><input type="checkbox" data-band="2.4" checked> 2.4 GHz</label>
+      <label><input type="checkbox" data-band="5" checked> 5 GHz</label>
+      <label><input type="checkbox" data-band="6" checked> 6 GHz</label>
+    </div>
+  </section>
+
+  <section>
+    <h2>Encryption</h2>
+    <div class="row" id="enc-checks"></div>
+  </section>
+
+  <section>
+    <h2>Time (UTC)</h2>
+    <input id="t0" type="range">
+    <input id="t1" type="range">
+    <div id="t-label" class="muted small"></div>
+  </section>
+
+  <section>
+    <h2>Signal (RSSI dBm)</h2>
+    <input id="rssi0" type="range" min="-100" max="-25" value="-100" step="1">
+    <input id="rssi1" type="range" min="-100" max="-25" value="-25" step="1">
+    <div id="rssi-label" class="muted small"></div>
+  </section>
+
+  <section>
+    <h2>Heat layer</h2>
+    <label><input type="radio" name="heatmode" value="density" checked> Coverage intensity (APs per cell)</label>
+    <label><input type="radio" name="heatmode" value="rssi"> Mean signal (RSSI per cell)</label>
+    <div class="row" style="margin-top:4px">
+      <label><input id="showHeat" type="checkbox" checked> heat</label>
+      <label><input id="showTrack" type="checkbox" checked> track</label>
+      <label><input id="showPoints" type="checkbox"> observations</label>
+    </div>
+  </section>
+
+  <section>
+    <h2>Basemap</h2>
+    <select id="basemap">
+      <option value="osm">OpenStreetMap</option>
+      <option value="carto-light">Carto Light</option>
+      <option value="carto-dark">Carto Dark</option>
+    </select>
+  </section>
+
+  <section>
+    <h2>Access points <span id="ap-count" class="muted"></span></h2>
+    <div id="ap-list"></div>
+  </section>
+
+  <section id="ap-info-wrap" hidden>
+    <h2>Selected AP</h2>
+    <div id="ap-info"></div>
+    <div style="margin-top:6px"><button class="btn" id="clear-sel">Show all APs</button></div>
+  </section>
+
+  <footer>
+    <a class="btn primary" id="png-link" href="map.png" download>Download PNG</a>
+    <button class="btn" id="fit">Fit map</button>
+  </footer>
+  <details>
+    <summary>Sources &amp; info</summary>
+    <div id="src-info" class="small"></div>
+  </details>
+  <p class="muted small">pager-wifi-heatmap @@VERSION@@ &mdash; data embedded; map tiles &amp;
+  Leaflet load from the network. Regenerate with <code>heatmap render</code>.</p>
+</aside>
+<div id="map"></div>
+
+<script>
+"use strict";
+const DATA = @@DATA_JSON@@;
+const M = DATA.meta;
+const O = DATA.obs;
+// Observation row indices (must match build_payload in render_html.py)
+const TS=0, BSSID=1, SSID=2, AUTH=3, RSSI=4, CH=5, FREQ=6, LAT=7, LON=8, ALT=9, ACC=10, BAND=11, ENC=12;
+const BANDS = ["2.4", "5", "6"];
+const ENC_BITS = {open:1, wep:2, wpa:4, wpa2:8, wpa3:16, enterprise:32, owe:64, unknown:128, ble:256};
+const ENC_LABELS = {open:"Open", wep:"WEP", wpa:"WPA", wpa2:"WPA2", wpa3:"WPA3",
+                    enterprise:"Enterprise", owe:"OWE", unknown:"Unknown", ble:"BLE"};
+const BASEMAPS = {
+  "osm":        {url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+                 attr: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'},
+  "carto-light":{url: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
+                 attr: '&copy; OpenStreetMap contributors &copy; CARTO', subdomains: "abc"},
+  "carto-dark": {url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+                 attr: '&copy; OpenStreetMap contributors &copy; CARTO', subdomains: "abc"}
+};
+const M_PER_DEG_LAT = 110574.0, M_PER_DEG_LON_EQ = 111320.0;
+
+const state = {
+  q: "", bands: {"2.4": true, "5": true, "6": true},
+  encSel: null,            // Set of bits, or null = all
+  t0: M.t_min, t1: M.t_max,
+  rssiMin: -100, rssiMax: -25,
+  heatMode: "density", showHeat: true, showTrack: true, showPoints: false,
+  selBssid: null
+};
+
+let map, baseLayer, heatLayer = null, trackLine = null, pointsLayer = null;
+let canvasRenderer = null;  // created in initMap (after the Leaflet load check)
+
+function $(id) { return document.getElementById(id); }
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => (
+    {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function fmtTime(ts) {
+  const d = new Date(ts * 1000);
+  return d.toISOString().slice(0, 16).replace("T", " ");
+}
+function fmtNum(n) { return n.toLocaleString("en-US"); }
+
+function rssiColor(rssi) {
+  // -95 -> red (#d73027), -62 -> yellow (#fee08b), -30 -> green (#1a9850)
+  const stops = [[-95, [215, 48, 39]], [-62, [254, 224, 139]], [-30, [26, 152, 80]]];
+  let r = stops[0][1], g = stops[0][1], b = stops[0][1];
+  if (rssi <= stops[0][0]) [r, g, b] = stops[0][1];
+  else if (rssi >= stops[2][0]) [r, g, b] = stops[2][1];
+  else {
+    for (let i = 0; i < 2; i++) {
+      const [t0, c0] = stops[i], [t1, c1] = stops[i + 1];
+      if (rssi >= t0 && rssi <= t1) {
+        const f = (rssi - t0) / (t1 - t0);
+        r = Math.round(c0[0] + f * (c1[0] - c0[0]));
+        g = Math.round(c0[1] + f * (c1[1] - c0[1]));
+        b = Math.round(c0[2] + f * (c1[2] - c0[2]));
+        break;
+      }
+    }
+  }
+  return `rgb(${r},${g},${b})`;
+}
+
+function filtered() {
+  const q = state.q.toLowerCase();
+  const out = [];
+  for (let i = 0; i < O.length; i++) {
+    const r = O[i];
+    if (state.selBssid && DATA.bssids[r[BSSID]] !== state.selBssid) continue;
+    const b = r[BAND];
+    if (b >= 0 && !state.bands[BANDS[b]]) continue;
+    if (state.encSel && !(r[ENC] & state.encSel)) continue;
+    if (r[TS] < state.t0 || r[TS] > state.t1) continue;
+    if (r[RSSI] < state.rssiMin || r[RSSI] > state.rssiMax) continue;
+    if (q) {
+      const s = DATA.ssids[r[SSID]].toLowerCase();
+      const mac = DATA.bssids[r[BSSID]].toLowerCase();
+      if (!s.includes(q) && !mac.includes(q)) continue;
+    }
+    out.push(r);
+  }
+  return out;
+}
+
+function aggregateByAp(rows) {
+  const m = new Map();
+  for (const r of rows) {
+    const bi = r[BSSID];
+    let e = m.get(bi);
+    if (!e) { e = {bi, n: 0, rmax: -120, rmin: -20, bands: new Set(),
+                   ssid: DATA.ssids[r[SSID]], chs: new Set()}; m.set(bi, e); }
+    e.n++;
+    if (r[RSSI] > e.rmax) e.rmax = r[RSSI];
+    if (r[RSSI] < e.rmin) e.rmin = r[RSSI];
+    if (r[BAND] >= 0) e.bands.add(BANDS[r[BAND]]);
+    if (r[CH] != null) e.chs.add(r[CH]);
+  }
+  return [...m.values()].sort((a, b) => b.n - a.n);
+}
+
+function heatPoints(rows) {
+  if (state.heatMode === "rssi") {
+    return rows.map(r => [r[LAT], r[LON], Math.max(0.05, Math.min(1, (r[RSSI] + 95) / 65))]);
+  }
+  // Density mode: aggregate to ~10 m cells, intensity = unique APs / max.
+  const dlat = 10 / M_PER_DEG_LAT;
+  const dlon = 10 / (M_PER_DEG_LON_EQ * Math.cos(M.lat_c * Math.PI / 180));
+  const cells = new Map();
+  for (const r of rows) {
+    const k = Math.round(r[LAT] / dlat) + ":" + Math.round(r[LON] / dlon);
+    let c = cells.get(k);
+    if (!c) { c = {lat: r[LAT], lon: r[LON], aps: new Set()}; cells.set(k, c); }
+    c.aps.add(r[BSSID]);
+  }
+  let max = 1;
+  const pts = [];
+  for (const c of cells.values()) {
+    const n = c.aps.size;
+    if (n > max) max = n;
+    pts.push([c.lat, c.lon, n]);
+  }
+  return {pts: pts.map(p => [p[0], p[1], p[2] / max]), max};
+}
+
+function updateLayers() {
+  const rows = filtered();
+  const aps = aggregateByAp(rows);
+
+  // Stats line
+  $("stats").textContent =
+    `${fmtNum(rows.length)} obs · ${aps.length} APs · ` +
+    (rows.length ? `${fmtTime(rows.reduce((a, r) => Math.min(a, r[TS]), Infinity))} → ` +
+                   `${fmtTime(rows.reduce((a, r) => Math.max(a, r[TS]), 0))} UTC` : "no data in range");
+
+  // Heat
+  if (heatLayer) { map.removeLayer(heatLayer); heatLayer = null; }
+  if (state.showHeat && rows.length) {
+    let pts, opts;
+    if (state.heatMode === "rssi") {
+      pts = heatPoints(rows);
+      opts = {radius: 16, blur: 13, minOpacity: 0.25, max: 1.0, maxZoom: 15};
+    } else {
+      const res = heatPoints(rows);
+      pts = res.pts;
+      opts = {radius: 26, blur: 22, minOpacity: 0.12, max: 1.0, maxZoom: 16};
+    }
+    heatLayer = L.heatLayer(pts, opts).addTo(map);
+  }
+
+  // Track
+  if (trackLine) { map.removeLayer(trackLine); trackLine = null; }
+  if (state.showTrack && rows.length > 1) {
+    const sorted = rows.slice().sort((a, b) => a[TS] - b[TS]);
+    let ll = sorted.map(r => [r[LAT], r[LON]]);
+    if (ll.length > 4000) {
+      const step = Math.ceil(ll.length / 4000);
+      ll = ll.filter((_, i) => i % step === 0);
+    }
+    trackLine = L.polyline(ll, {color: "#1155cc", weight: 2, opacity: 0.55}).addTo(map);
+  }
+
+  // Observation points
+  if (pointsLayer) { map.removeLayer(pointsLayer); pointsLayer = null; }
+  if (state.showPoints && rows.length) {
+    let sample = rows;
+    if (sample.length > 6000) {
+      const step = Math.ceil(sample.length / 6000);
+      sample = sample.filter((_, i) => i % step === 0);
+    }
+    pointsLayer = L.layerGroup(sample.map(r =>
+      L.circleMarker([r[LAT], r[LON]], {
+        renderer: canvasRenderer, radius: 3, stroke: false,
+        fillColor: rssiColor(r[RSSI]), fillOpacity: 0.55
+      })), map);
+    pointsLayer.addTo(map);
+  }
+
+  renderApList(aps);
+}
+
+function renderApList(aps) {
+  const el = $("ap-list");
+  const top = aps.slice(0, 100);
+  $("ap-count").textContent = aps.length ? `(${aps.length}${aps.length > 100 ? ", top 100" : ""})` : "";
+  if (!top.length) { el.innerHTML = '<div class="ap muted">No APs match the current filters.</div>'; return; }
+  el.innerHTML = top.map(e => {
+    const name = e.ssid ? esc(e.ssid) : '<span class="muted">(hidden)</span>';
+    const bands = [...e.bands].map(b => `<span class="chip">${b} GHz</span>`).join(" ");
+    const sel = state.selBssid === DATA.bssids[e.bi] ? " sel" : "";
+    return `<div class="ap${sel}" data-b="${esc(DATA.bssids[e.bi])}">
+      <div class="name">${name}</div>
+      <div class="meta">${esc(DATA.bssids[e.bi])} · ${fmtNum(e.n)} obs · best ${e.rmax} dBm ${bands}</div>
+    </div>`;
+  }).join("");
+}
+
+function showApInfo(bssid) {
+  const rows = O.filter(r => DATA.bssids[r[BSSID]] === bssid);
+  if (!rows.length) { $("ap-info-wrap").hidden = true; return; }
+  const ssids = [...new Set(rows.map(r => DATA.ssids[r[SSID]]).filter(Boolean))];
+  const auths = [...new Set(rows.map(r => DATA.auths[r[AUTH]]))];
+  const chs = [...new Set(rows.map(r => r[CH]).filter(c => c != null))].sort((a, b) => a - b);
+  const bands = [...new Set(rows.map(r => r[BAND]).filter(b => b >= 0))].map(b => BANDS[b]);
+  const rssi = rows.map(r => r[RSSI]);
+  const enc = new Set();
+  for (const r of rows) for (const [k, v] of Object.entries(ENC_BITS)) if (r[ENC] & v) enc.add(k);
+  const t0 = Math.min(...rows.map(r => r[TS])), t1 = Math.max(...rows.map(r => r[TS]));
+  $("ap-info").innerHTML = `<table>
+    <tr><td>SSID</td><td>${ssids.length ? ssids.map(esc).join(", ") : '<span class="muted">(hidden)</span>'}</td></tr>
+    <tr><td>BSSID</td><td>${esc(bssid)}</td></tr>
+    <tr><td>Obs</td><td>${fmtNum(rows.length)}</td></tr>
+    <tr><td>Seen</td><td>${fmtTime(t0)} → ${fmtTime(t1)} UTC</td></tr>
+    <tr><td>Band</td><td>${bands.join(", ") || "?"}</td></tr>
+    <tr><td>Channels</td><td>${chs.join(", ") || "?"}</td></tr>
+    <tr><td>RSSI</td><td>min ${Math.min(...rssi)} · max ${Math.max(...rssi)} · mean ${(rssi.reduce((a, b) => a + b, 0) / rssi.length).toFixed(1)} dBm</td></tr>
+    <tr><td>Security</td><td>${[...enc].map(e => ENC_LABELS[e] || e).join("+")}</td></tr>
+    <tr><td>AuthMode</td><td class="small">${esc(auths.join(" | "))}</td></tr>
+  </table>`;
+  $("ap-info-wrap").hidden = false;
+}
+
+function selectAp(bssid) {
+  state.selBssid = (state.selBssid === bssid) ? null : bssid;
+  $("ap-info-wrap").hidden = !state.selBssid;
+  if (state.selBssid) showApInfo(state.selBssid);
+  updateLayers();
+}
+
+function setBasemap(name) {
+  if (baseLayer) map.removeLayer(baseLayer);
+  const p = BASEMAPS[name];
+  baseLayer = L.tileLayer(p.url, {attribution: p.attr, subdomains: p.subdomains || "abc", maxZoom: 19}).addTo(map);
+}
+
+function initMap() {
+  if (typeof L === "undefined") {
+    $("err").textContent = "Leaflet failed to load — an internet connection is required for the map.";
+    return;
+  }
+  map = L.map("map", {zoomControl: false});
+  canvasRenderer = L.canvas({padding: 0.3});
+  L.control.zoom({position: "topright"}).addTo(map);
+  setBasemap("osm");
+  fitAll();
+
+  // --- wiring ---
+  $("toggle").onclick = () => {
+    document.body.classList.toggle("collapsed");
+    setTimeout(() => map.invalidateSize(), 200);
+  };
+  $("fit").onclick = fitAll;
+  $("basemap").onchange = e => setBasemap(e.target.value);
+  $("png-link").addEventListener("click", () => {}); // plain relative link
+
+  let qTimer = null;
+  $("q").addEventListener("input", e => {
+    clearTimeout(qTimer);
+    qTimer = setTimeout(() => { state.q = e.target.value.trim(); updateLayers(); }, 150);
+  });
+
+  for (const cb of document.querySelectorAll("#band-checks input")) {
+    cb.addEventListener("change", () => {
+      state.bands[cb.dataset.band] = cb.checked;
+      updateLayers();
+    });
+  }
+
+  // Encryption checkboxes (only flags present in the data)
+  const encBox = $("enc-checks");
+  encBox.innerHTML = M.enc_present.map(f =>
+    `<label><input type="checkbox" data-enc="${f}" checked> ${esc(ENC_LABELS[f] || f)}</label>`).join("");
+  for (const cb of encBox.querySelectorAll("input")) {
+    cb.addEventListener("change", () => {
+      const all = [...encBox.querySelectorAll("input")];
+      if (all.every(c => c.checked)) { state.encSel = null; }
+      else {
+        state.encSel = 0;
+        for (const c of all) if (c.checked) state.encSel |= ENC_BITS[c.dataset.enc];
+      }
+      updateLayers();
+    });
+  }
+
+  // Time sliders
+  const t0 = $("t0"), t1 = $("t1");
+  t0.min = t1.min = M.t_min; t0.max = t1.max = M.t_max;
+  t0.step = t1.step = 30;
+  t0.value = M.t_min; t1.value = M.t_max;
+  function timeInput() {
+    let a = +t0.value, b = +t1.value;
+    if (a > b) { if (document.activeElement === t0) b = a; else a = b; t0.value = a; t1.value = b; }
+    state.t0 = a; state.t1 = b;
+    $("t-label").textContent = `${fmtTime(a)} → ${fmtTime(b)} UTC`;
+    updateLayers();
+  }
+  t0.addEventListener("input", timeInput);
+  t1.addEventListener("input", timeInput);
+  $("t-label").textContent = `${fmtTime(M.t_min)} → ${fmtTime(M.t_max)} UTC`;
+
+  // RSSI sliders
+  const r0 = $("rssi0"), r1 = $("rssi1");
+  function rssiInput() {
+    let a = +r0.value, b = +r1.value;
+    if (a > b) { if (document.activeElement === r0) b = a; else a = b; r0.value = a; r1.value = b; }
+    state.rssiMin = a; state.rssiMax = b;
+    $("rssi-label").textContent = `${a} … ${b} dBm`;
+    updateLayers();
+  }
+  r0.addEventListener("input", rssiInput);
+  r1.addEventListener("input", rssiInput);
+  $("rssi-label").textContent = `${r0.value} … ${r1.value} dBm`;
+
+  // Heat mode + layer toggles
+  for (const radio of document.querySelectorAll('input[name="heatmode"]')) {
+    radio.addEventListener("change", () => { state.heatMode = radio.value; updateLayers(); });
+  }
+  $("showHeat").addEventListener("change", e => { state.showHeat = e.target.checked; updateLayers(); });
+  $("showTrack").addEventListener("change", e => { state.showTrack = e.target.checked; updateLayers(); });
+  $("showPoints").addEventListener("change", e => { state.showPoints = e.target.checked; updateLayers(); });
+
+  // AP list clicks (event delegation)
+  $("ap-list").addEventListener("click", e => {
+    const row = e.target.closest(".ap");
+    if (row && row.dataset.b) selectAp(row.dataset.b);
+  });
+  $("clear-sel").onclick = () => { state.selBssid = null; $("ap-info-wrap").hidden = true; updateLayers(); };
+
+  // Sources & info
+  const srcRows = M.sources.map(s =>
+    `<tr><td title="${esc(s.name)}">${esc(s.name.length > 34 ? s.name.slice(0, 31) + "…" : s.name)}</td>
+     <td>${fmtNum(s.rows)}</td><td>${s.ble || 0}</td><td>${s.nofix || 0}</td><td>${esc(s.dialect)}</td></tr>`).join("");
+  $("src-info").innerHTML = `
+    <p>Generated ${esc(M.generated)} · ${esc(M.tool)}</p>
+    ${M.command ? `<p class="muted"><code>${esc(M.command)}</code></p>` : ""}
+    <p>${fmtNum(M.n_obs)} obs · ${M.n_aps} APs · ${M.n_ssids} named SSIDs ·
+       RSSI ${M.rssi_min}…${M.rssi_max} dBm</p>
+    <table class="src"><tr><th>file</th><th>rows</th><th>BLE</th><th>no-fix</th><th>dialect</th></tr>${srcRows}</table>`;
+
+  updateLayers();
+  window.addEventListener("resize", () => map.invalidateSize());
+}
+
+function fitAll() {
+  map.fitBounds([[M.lat_min, M.lon_min], [M.lat_max, M.lon_max]], {padding: [20, 20]});
+}
+
+document.addEventListener("DOMContentLoaded", initMap);
+</script>
+</body>
+</html>
+"""
