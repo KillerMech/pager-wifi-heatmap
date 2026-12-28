@@ -106,7 +106,7 @@ def _tile_url(provider: str, z: int, x: int, y: int) -> tuple[str, str]:
         .replace("{x}", str(x))
         .replace("{y}", str(y))
         .replace("{s}", sub)
-        .replace("{r}", "@2x")
+        .replace("{r}", "")  # never fetch retina tiles: compositing assumes 256px
     )
     return url, sub
 

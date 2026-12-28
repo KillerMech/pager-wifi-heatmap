@@ -205,6 +205,8 @@ _TEMPLATE = r"""<!doctype html>
                                text-align: left; }
   #stats { margin-bottom: 2px; }
   #err { color: #b00020; font-weight: 600; }
+  .warn { color: #7a5200; background: #fff6e0; border: 1px solid #e8d9a8;
+          border-radius: 8px; padding: 6px 8px; margin-top: 6px; font-size: 11px; }
 </style>
 </head>
 <body>
@@ -263,10 +265,12 @@ _TEMPLATE = r"""<!doctype html>
   <section>
     <h2>Basemap</h2>
     <select id="basemap">
-      <option value="osm">OpenStreetMap</option>
-      <option value="carto-light">Carto Light</option>
+      <option value="carto-light" selected>Carto Light (default)</option>
       <option value="carto-dark">Carto Dark</option>
+      <option value="osm">OpenStreetMap</option>
+      <option value="none">None (data only, offline)</option>
     </select>
+    <div id="tilewarn" class="warn" hidden></div>
   </section>
 
   <section>
@@ -305,12 +309,13 @@ const ENC_BITS = {open:1, wep:2, wpa:4, wpa2:8, wpa3:16, enterprise:32, owe:64, 
 const ENC_LABELS = {open:"Open", wep:"WEP", wpa:"WPA", wpa2:"WPA2", wpa3:"WPA3",
                     enterprise:"Enterprise", owe:"OWE", unknown:"Unknown", ble:"BLE"};
 const BASEMAPS = {
+  "carto-light":{url: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png",
+                 attr: '&copy; OpenStreetMap contributors &copy; CARTO', subdomains: "abc"},
+  "carto-dark": {url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png",
+                 attr: '&copy; OpenStreetMap contributors &copy; CARTO', subdomains: "abc"},
   "osm":        {url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
                  attr: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'},
-  "carto-light":{url: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
-                 attr: '&copy; OpenStreetMap contributors &copy; CARTO', subdomains: "abc"},
-  "carto-dark": {url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-                 attr: '&copy; OpenStreetMap contributors &copy; CARTO', subdomains: "abc"}
+  "none":       {url: null, attr: ''}
 };
 const M_PER_DEG_LAT = 110574.0, M_PER_DEG_LON_EQ = 111320.0;
 
@@ -523,10 +528,27 @@ function selectAp(bssid) {
   updateLayers();
 }
 
+let tileErrors = 0;
 function setBasemap(name) {
-  if (baseLayer) map.removeLayer(baseLayer);
+  if (baseLayer) { baseLayer.off(); map.removeLayer(baseLayer); baseLayer = null; }
   const p = BASEMAPS[name];
-  baseLayer = L.tileLayer(p.url, {attribution: p.attr, subdomains: p.subdomains || "abc", maxZoom: 19}).addTo(map);
+  if (!p.url) return;
+  tileErrors = 0;
+  $("tilewarn").hidden = true;
+  baseLayer = L.tileLayer(p.url, {
+    attribution: p.attr, subdomains: p.subdomains || "abc", maxZoom: 19,
+  });
+  baseLayer.on("tileerror", () => {
+    tileErrors++;
+    if (tileErrors === 8) {
+      const w = $("tilewarn");
+      w.hidden = false;
+      w.textContent = "Basemap tiles are failing to load (often HTTP 403 — tile-server " +
+        "usage policy, a VPN/proxy, or rate limiting). Heat data, filters and tracks " +
+        "still work; try another basemap, or disable VPN/proxy extensions.";
+    }
+  });
+  baseLayer.addTo(map);
 }
 
 function initMap() {
@@ -537,7 +559,7 @@ function initMap() {
   map = L.map("map", {zoomControl: false});
   canvasRenderer = L.canvas({padding: 0.3});
   L.control.zoom({position: "topright"}).addTo(map);
-  setBasemap("osm");
+  setBasemap("carto-light");
   fitAll();
 
   // --- wiring ---
@@ -638,7 +660,10 @@ function initMap() {
 }
 
 function fitAll() {
-  map.fitBounds([[M.lat_min, M.lon_min], [M.lat_max, M.lon_max]], {padding: [20, 20]});
+  // maxZoom 18: tiny extents (short standing sessions) shouldn't blow the
+  // map up to absurd zoom levels.
+  map.fitBounds([[M.lat_min, M.lon_min], [M.lat_max, M.lon_max]],
+                {padding: [20, 20], maxZoom: 18});
 }
 
 document.addEventListener("DOMContentLoaded", initMap);

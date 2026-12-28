@@ -109,6 +109,13 @@ MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,CurrentLongit
   are cached under `~/.cache/pager-wifi-heatmap/tiles/`.
 - The HTML loads Leaflet + heat plugin + map tiles from the network; the
   survey data itself is fully embedded in the file.
+- **OSM tile 403s in the browser:** OpenStreetMap's volunteer tile servers
+  block requests that don't follow their usage policy (VPN/proxy exit IPs,
+  request bursts, certain referrer/UA combinations). The HTML map therefore
+  **defaults to CARTO tiles** (same OSM data, built for web apps), shows a
+  warning if tiles fail, and offers "None (data only)" for fully offline use.
+  The PNG renderer fetches tiles server-side with a compliant User-Agent and
+  caches them, so `map.png` is unaffected.
 
 ## Repo layout
 
