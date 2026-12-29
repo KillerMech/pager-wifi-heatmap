@@ -44,8 +44,9 @@ M_PER_DEG_LAT = 110574.0
 M_PER_DEG_LON_EQ = 111320.0
 
 #: Signal-strength color ramp shared by both renderers: light blue (weak)
-#: through yellow/orange to red (strong).  Reddest = best signal.
-SIGNAL_STOPS = ["#cfe2f3", "#fed976", "#fd8d3c", "#e31a1c", "#800026"]
+#: through yellow/orange to red (strong).  Reddest = best signal.  Stops are
+#: saturated enough to stay visible over a light basemap.
+SIGNAL_STOPS = ["#9ecae1", "#fee391", "#fd8d3c", "#e31a1c", "#800026"]
 
 
 def to_epoch(value) -> int | None:

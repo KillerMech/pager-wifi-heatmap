@@ -446,18 +446,19 @@ function rampRgb(t) {
           a.rgb[2] + (b.rgb[2] - a.rgb[2]) * f];
 }
 
-let fieldPane = null, fieldCanvas = null;
+let fieldCanvas = null;
 
 function ensureFieldPane() {
-  if (fieldPane) return;
-  fieldPane = map.createPane("field");
-  fieldPane.style.zIndex = 350;  // above tiles, below tracks/markers (400)
-  fieldPane.style.pointerEvents = "none";
+  if (fieldCanvas) return;
+  // Direct child of the map container (not a Leaflet pane): panes carry CSS
+  // transforms during pan/zoom animations that would offset the canvas.
   fieldCanvas = document.createElement("canvas");
   fieldCanvas.style.position = "absolute";
   fieldCanvas.style.top = "0";
   fieldCanvas.style.left = "0";
-  fieldPane.appendChild(fieldCanvas);
+  fieldCanvas.style.zIndex = "350";  // above tiles, below controls
+  fieldCanvas.style.pointerEvents = "none";
+  map.getContainer().appendChild(fieldCanvas);
 }
 
 function clearField() {
@@ -548,7 +549,9 @@ function drawField(rows) {
     const eff = d / denRef;  // effective observations covering this cell
     const t = density ? Math.min(1, eff / 8) : num[i] / d;
     const rgb = rampRgb(t);
-    const alpha = (eff / (eff + 1.2)) * 0.85;
+    // Confidence alpha with a solid floor: a lone observation must still be
+    // clearly visible over a light basemap (sparse single-AP views).
+    const alpha = 0.45 + 0.4 * Math.min(1, eff / 3);
     const o = i * 4;
     img.data[o] = rgb[0];
     img.data[o + 1] = rgb[1];
