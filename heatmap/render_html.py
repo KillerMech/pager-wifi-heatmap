@@ -332,6 +332,17 @@ const SIGNAL_GRAD = @@SIGNAL_GRAD@@;
 // teleports, not travel; the track splits there instead of drawing straight
 // lines across the map.
 const TRACK_JUMP_M = 100;
+// Consecutive fixes implying a faster speed than this (m/s) are GPS jitter,
+// not travel: a stationary pager wobbles tens of metres per second, which
+// would otherwise render as a radial scribble around listening spots.
+const TRACK_MAX_MPS = 35;
+// Wobble (stay-point) gate: over a WINDOW, a stretch whose net displacement
+// is a small fraction of its path length is a parked pager with a loose GPS
+// fix, not travel.  Speed alone cannot separate wobble from driving (wobble
+// is fast but zero-mean), so links into wobble points are dropped.
+const WOBBLE_WINDOW_S = 20;
+const WOBBLE_MIN_PATH_M = 60;
+const WOBBLE_RATIO = 0.25;
 function distM(a, b) {
   const dm = (b[0] - a[0]) * M_PER_DEG_LAT;
   const dl = (b[1] - a[1]) * M_PER_DEG_LON_EQ * Math.cos(M.lat_c * Math.PI / 180);
@@ -446,19 +457,24 @@ function rampRgb(t) {
           a.rgb[2] + (b.rgb[2] - a.rgb[2]) * f];
 }
 
-let fieldCanvas = null;
+let fieldPane = null, fieldCanvas = null;
 
 function ensureFieldPane() {
   if (fieldCanvas) return;
-  // Direct child of the map container (not a Leaflet pane): panes carry CSS
-  // transforms during pan/zoom animations that would offset the canvas.
+  // NOTE: the canvas MUST live inside a Leaflet pane.  Empirically (CDP
+  // bisection), a canvas parented to <body> or directly to
+  // .leaflet-container is never composited unless its z-index is >= 400
+  // (the overlay pane), which would paint heat over the AP dots.  A pane
+  // at z-index 350 sits above the tile pane (200) and below the overlay
+  // pane (400), and composites reliably in every browser.
+  fieldPane = map.createPane("field");
+  fieldPane.style.zIndex = 350;
+  fieldPane.style.pointerEvents = "none";
   fieldCanvas = document.createElement("canvas");
   fieldCanvas.style.position = "absolute";
   fieldCanvas.style.top = "0";
   fieldCanvas.style.left = "0";
-  fieldCanvas.style.zIndex = "350";  // above tiles, below controls
-  fieldCanvas.style.pointerEvents = "none";
-  map.getContainer().appendChild(fieldCanvas);
+  fieldPane.appendChild(fieldCanvas);
 }
 
 function clearField() {
@@ -586,15 +602,78 @@ function updateLayers() {
     const segs = [];
     for (const list of bySrc.values()) {
       list.sort((a, b) => a[TS] - b[TS]);
-      let cur = [], prev = null;
+      // Collapse same-timestamp fixes into one centroid: the pager logs
+      // several scans per second, and a same-second burst is a single GPS
+      // measurement carrying intra-burst wobble — averaging it kills the
+      // wobble at the source instead of drawing it as a scribble.
+      const pts = [], tss = [];
       for (const r of list) {
-        const p = [r[LAT], r[LON]];
-        if (prev && distM(prev, p) > TRACK_JUMP_M) {
+        if (tss.length && tss[tss.length - 1] === r[TS]) {
+          const n = tss.length - 1;
+          pts[n][0] += (r[LAT] - pts[n][0]) / 2;
+          pts[n][1] += (r[LON] - pts[n][1]) / 2;
+        } else {
+          tss.push(r[TS]);
+          pts.push([r[LAT], r[LON]]);
+        }
+      }
+      // Flag wobble points (see WOBBLE_* consts): sliding 20 s window, net
+      // displacement vs path length.
+      const wobble = new Uint8Array(pts.length);
+      let j = 0, pathLen = 0;
+      for (let i = 1; i < pts.length; i++) {
+        const dLink = distM(pts[i - 1], pts[i]);
+        const dtL = tss[i] - tss[i - 1];
+        const spL = dtL > 0 ? dLink / dtL : dLink;
+        if (dLink > TRACK_JUMP_M || spL > TRACK_MAX_MPS) {
+          j = i;  // teleport: restart the window so the jump never
+          pathLen = 0;  // poisons the path length of honest links after it
+          continue;
+        }
+        pathLen += dLink;
+        while (j < i && tss[i] - tss[j] > WOBBLE_WINDOW_S) {
+          pathLen -= distM(pts[j], pts[j + 1]);
+          j++;
+        }
+        const net = distM(pts[j], pts[i]);
+        if (pathLen > WOBBLE_MIN_PATH_M && net < WOBBLE_RATIO * pathLen) wobble[i] = 1;
+      }
+      // Second pass: an oscillating wobble flags every other fix; a point
+      // with wobble-flagged neighbours on both sides is inside the same
+      // stay-point, so flag it too (repeat until stable).
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (let i = 1; i < pts.length - 1; i++) {
+          if (!wobble[i] && wobble[i - 1] && wobble[i + 1]) { wobble[i] = 1; changed = true; }
+        }
+      }
+      let cur = [], prev = null, prevTs = 0;
+      for (let i = 0; i < pts.length; i++) {
+        if (wobble[i]) {
+          // If the stay-point continues past this fix, the last point kept
+          // by the previous segment dangles inside the wobble zone (the
+          // episode's first link is undetectable): drop it.
+          if (i + 1 < wobble.length && wobble[i + 1] && cur.length > 1) cur.pop();
           if (cur.length > 1) segs.push(cur);
           cur = [];
         }
+        const p = pts[i];
+        if (prev) {
+          const dm = distM(prev, p);
+          const dt = tss[i] - prevTs;
+          // Honest links only: >100 m jumps are teleports and speeds above
+          // TRACK_MAX_MPS are GPS jitter (m/s when time advances, raw
+          // meters on timestamp ties).
+          const speed = dt > 0 ? dm / dt : dm;
+          if (dm > TRACK_JUMP_M || speed > TRACK_MAX_MPS) {
+            if (cur.length > 1) segs.push(cur);
+            cur = [];
+          }
+        }
         cur.push(p);
         prev = p;
+        prevTs = tss[i];
       }
       if (cur.length > 1) segs.push(cur);
     }
@@ -711,7 +790,10 @@ function initMap() {
   canvasRenderer = L.canvas({padding: 0.3});
   L.control.zoom({position: "topright"}).addTo(map);
   setBasemap("osm");
-  fitAll();
+  // Deep link: #map=lat,lon/zoom restores a view instead of fitting all data.
+  const hm = location.hash.match(/^#map=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(\d+)$/);
+  if (hm) map.setView([parseFloat(hm[1]), parseFloat(hm[2])], parseInt(hm[3], 10));
+  else fitAll();
 
   // --- wiring ---
   $("toggle").onclick = () => {

@@ -71,6 +71,47 @@ def test_track_segments_split_on_jumps():
     assert lengths == [2, 3, 5]
 
 
+def test_track_segments_split_on_jitter():
+    """Stationary GPS wobble is not travel: implausible speeds split too."""
+    import pandas as pd
+
+    from heatmap.render_png import _track_segments
+
+    base_ts = 1_700_000_000
+    # A parked pager: +-20 m wobble one second apart = 40 m/s, faster than
+    # any vehicle.  Every link is implausible, so no segment survives.
+    wobble = 20.0 / 110_574.0
+    rows = [{"ts": base_ts + i, "lat": wobble if i % 2 else -wobble, "lon": 0.0,
+             "src": "a.csv"} for i in range(10)]
+    assert _track_segments(pd.DataFrame(rows)) == []
+
+    # A walker at 1.5 m/s stays one connected segment.
+    walk = [{"ts": base_ts + i, "lat": i * (1.5 / 110_574.0), "lon": 0.0,
+             "src": "a.csv"} for i in range(10)]
+    assert [len(s) for s in _track_segments(pd.DataFrame(walk))] == [10]
+
+    # Slow wobble: +-20 m every 5 s is only 8 m/s (under the speed gate),
+    # but the 20 s net displacement is ~zero against a 200 m path, so the
+    # stay-point gate drops it.
+    slow = [{"ts": base_ts + i * 5,
+             "lat": (20.0 if i % 2 else -20.0) / 110_574.0, "lon": 0.0,
+             "src": "a.csv"} for i in range(9)]
+    assert _track_segments(pd.DataFrame(slow)) == []
+
+    # Driving in a straight line at 12 m/s: net == path, nothing is wobble.
+    drive = [{"ts": base_ts + i, "lat": i * (12.0 / 110_574.0), "lon": 0.0,
+              "src": "a.csv"} for i in range(30)]
+    assert [len(s) for s in _track_segments(pd.DataFrame(drive))] == [30]
+
+    # A same-second GPS burst (several scans logged in one second) collapses
+    # to one centroid instead of scribbling its intra-burst wobble.
+    burst = [{"ts": base_ts, "lat": (50.0 if i % 2 else -50.0) / 110_574.0,
+              "lon": 0.0, "src": "a.csv"} for i in range(8)]
+    burst += [{"ts": base_ts + 1, "lat": 5.0 / 110_574.0, "lon": 0.0,
+               "src": "a.csv"}]
+    assert [len(s) for s in _track_segments(pd.DataFrame(burst))] == [2]
+
+
 def test_render_png_wide_extent_coarsens_cells(tmp_path, df):
     """A planet-scale bbox must not allocate a gigantic heat raster."""
     import pandas as pd

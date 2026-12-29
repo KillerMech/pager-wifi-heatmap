@@ -271,6 +271,20 @@ def _stroke(color: str):
 #: straight line across the map.
 TRACK_JUMP_M = 100.0
 
+#: Consecutive fixes implying a speed above this (m/s) are GPS jitter — a
+#: stationary pager wobbles tens of meters per second — not travel.  Without
+#: this gate, jitter around a listening spot renders as a radial scribble.
+TRACK_MAX_MPS = 35.0
+
+#: Wobble (stay-point) gate: over WOBBLE_WINDOW_S seconds, a stretch whose
+#: net displacement is under WOBBLE_RATIO of its path length is a parked
+#: pager with a loose GPS fix, not travel.  Speed alone cannot separate
+#: wobble from driving (wobble is fast but zero-mean), so links into wobble
+#: points are dropped.
+WOBBLE_WINDOW_S = 20.0
+WOBBLE_MIN_PATH_M = 60.0
+WOBBLE_RATIO = 0.25
+
 
 def _track_segments(df: pd.DataFrame) -> list[list[tuple[float, float]]]:
     """Per-source GPS tracks split at impossible jumps.
@@ -281,21 +295,98 @@ def _track_segments(df: pd.DataFrame) -> list[list[tuple[float, float]]]:
     segments: list[list[tuple[float, float]]] = []
     for _, grp in df.groupby("src", sort=False):
         grp = grp.sort_values("ts")
+        fixes = _collapse_same_ts([(int(t), float(lat), float(lon))
+                                   for t, lat, lon
+                                   in zip(grp["ts"], grp["lat"], grp["lon"])])
+        wobble = _wobble_flags(fixes)
         cur: list[tuple[float, float]] = []
         prev = None
-        for lon, lat in zip(grp["lon"], grp["lat"]):
+        prev_ts = 0
+        for i, (ts, lat, lon) in enumerate(fixes):
+            if wobble[i]:
+                # If the stay-point continues past this fix, the last point
+                # kept by the previous segment dangles inside the wobble
+                # zone (the episode's first link is undetectable): drop it.
+                if i + 1 < len(wobble) and wobble[i + 1] and len(cur) > 1:
+                    cur.pop()
+                if len(cur) > 1:
+                    segments.append(cur)
+                cur = []
             if prev is not None:
                 dm = (lat - prev[1]) * 110_574.0
                 dl = (lon - prev[0]) * 111_320.0 * math.cos(math.radians(lat))
-                if math.hypot(dm, dl) > TRACK_JUMP_M:
+                dist = math.hypot(dm, dl)
+                dt = ts - prev_ts
+                # m/s when time advances; raw meters when timestamps tie
+                # (a same-second teleport is a glitch, a duplicate fix is not).
+                speed = dist / dt if dt > 0 else dist
+                if dist > TRACK_JUMP_M or speed > TRACK_MAX_MPS:
                     if len(cur) > 1:
                         segments.append(cur)
                     cur = []
-            cur.append((float(lon), float(lat)))
+            cur.append((lon, lat))
             prev = (lon, lat)
+            prev_ts = ts
         if len(cur) > 1:
             segments.append(cur)
     return segments
+
+
+def _collapse_same_ts(fixes: list[tuple[int, float, float]]) -> list[tuple[int, float, float]]:
+    """Merge fixes sharing a timestamp into one centroid.
+
+    The pager logs several scans per second; a same-second burst is a single
+    GPS measurement carrying intra-burst wobble.  Averaging it removes the
+    wobble at the source instead of drawing it as a scribble.
+    """
+    out: list[list] = []
+    for ts, lat, lon in fixes:
+        if out and out[-1][0] == ts:
+            out[-1][1] += (lat - out[-1][1]) / 2.0
+            out[-1][2] += (lon - out[-1][2]) / 2.0
+        else:
+            out.append([ts, lat, lon])
+    return [(int(t), lat, lon) for t, lat, lon in out]
+
+
+def _wobble_flags(fixes: list[tuple[int, float, float]]) -> list[bool]:
+    """Mark fixes where net displacement over a sliding window is a small
+    fraction of path length: a parked pager, not travel."""
+
+    def dist_m(a: tuple[float, float], b: tuple[float, float]) -> float:
+        dm = (b[0] - a[0]) * 110_574.0
+        dl = (b[1] - a[1]) * 111_320.0 * math.cos(math.radians(b[0]))
+        return math.hypot(dm, dl)
+
+    flags = [False] * len(fixes)
+    j = 0
+    path = 0.0
+    for i in range(1, len(fixes)):
+        d_link = dist_m(fixes[i - 1][1:], fixes[i][1:])
+        dt = fixes[i][0] - fixes[i - 1][0]
+        speed = d_link / dt if dt > 0 else d_link
+        if d_link > TRACK_JUMP_M or speed > TRACK_MAX_MPS:
+            j = i  # teleport: restart the window so the jump never
+            path = 0.0  # poisons the path length of honest links after it
+            continue
+        path += d_link
+        while j < i and fixes[i][0] - fixes[j][0] > WOBBLE_WINDOW_S:
+            path -= dist_m(fixes[j][1:], fixes[j + 1][1:])
+            j += 1
+        net = dist_m(fixes[j][1:], fixes[i][1:])
+        if path > WOBBLE_MIN_PATH_M and net < WOBBLE_RATIO * path:
+            flags[i] = True
+    # Second pass: an oscillating wobble flags every other fix; a point with
+    # wobble-flagged neighbours on both sides is inside the same stay-point,
+    # so flag it too (repeat until stable).
+    changed = True
+    while changed:
+        changed = False
+        for i in range(1, len(fixes) - 1):
+            if not flags[i] and flags[i - 1] and flags[i + 1]:
+                flags[i] = True
+                changed = True
+    return flags
 
 
 def _fmt_scale(m: float) -> str:
