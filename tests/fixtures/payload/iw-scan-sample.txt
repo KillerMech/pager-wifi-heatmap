@@ -1,0 +1,74 @@
+BSS 90:ca:fa:22:74:de(on wlan0)
+	frequency: 5180 MHz [channel 36]
+	signal: -42.00 dBm
+	TSF: 123456789012 usec (1d, 10:22:06)
+	freq: 5180
+	SSID: The First
+	RSN:
+		* Group Cipher: CCMP
+		* Pairwise Ciphers (1): CCMP
+		* Authentication Suites (1): PSK
+	Supported channels:
+		[36]
+BSS 90:ca:fa:22:77:18(on wlan0)
+	frequency: 2412 MHz [channel 1]
+	signal: -67.00 dBm
+	TSF: 0 usec (0d, 00:00:00)
+	RSN:
+		* Group Cipher: CCMP
+		* Pairwise Ciphers (1): CCMP
+		* Authentication Suites (1): PSK
+BSS aa:bb:cc:dd:ee:01(on wlan0)
+	frequency: 5240 MHz [channel 48]
+	signal: -58.00 dBm
+	SSID: SecureWPA3
+	RSN:
+		* Group Cipher: CCMP-256
+		* Pairwise Ciphers (1): CCMP-256
+		* Authentication Suites (1): SAE
+BSS aa:bb:cc:dd:ee:02(on wlan0)
+	frequency: 5260 MHz [channel 52]
+	signal: -71.00 dBm
+	SSID: CorpWiFi
+	RSN:
+		* Group Cipher: CCMP
+		* Pairwise Ciphers (1): CCMP
+		* Authentication Suites (1): 802.1X
+BSS aa:bb:cc:dd:ee:03(on wlan0)
+	frequency: 2437 MHz [channel 6]
+	signal: -44.00 dBm
+	SSID: Cafe-Guest
+BSS 90:ca:fa:22:74:de(on wlan0)
+	frequency: 5180 MHz [channel 36]
+	signal: -45.00 dBm
+	SSID: The First
+	RSN:
+		* Group Cipher: CCMP
+		* Authentication Suites (1): PSK
+BSS aa:bb:cc:dd:ee:04(on wlan0)
+	frequency: 2462 MHz [channel 11]
+	signal: -60.00 dBm
+	SSID: MixedNet
+	RSN:
+		* Group Cipher: CCMP
+		* Pairwise Ciphers (1): CCMP
+		* Authentication Suites (1): PSK
+	WPA:
+		* Version: 1
+		* Group Cipher: TKIP
+		* Pairwise Ciphers (1): TKIP
+BSS aa:bb:cc:dd:ee:05(on wlan0)
+	frequency: 2442 MHz [channel 7]
+	signal: -78.00 dBm
+	SSID: OldWEP
+	Capabilities: ESS Privacy short-slot-time WEP
+BSS aa:bb:cc:dd:ee:06(on wlan0)
+	frequency: 2437 MHz
+	signal: -52.00 dBm
+	SSID: "Bob,The Man"
+BSS aa:bb:cc:dd:ee:07(on wlan0)
+	frequency: 5745 MHz [channel 149]
+	TSF: 0 usec
+	SSID: NoSignalHere
+	RSN:
+		* Group Cipher: CCMP

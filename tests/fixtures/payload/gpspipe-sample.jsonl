@@ -1,0 +1,7 @@
+{"class":"VERSION","release":"3.23.1","rev":"3.23.1","proto_major":3,"proto_minor":14}
+{"class":"DEVICE","path":"/dev/ttyACM0","driver":"MTK-3337","activated":1,"bps":0,"parity":0,"stopbits":1,"minsize":0}
+{"class":"SKY","device":"/dev/ttyACM0","tag":"fpv","split":29,"sep":true,"hdop":0.9,"vdop":1.1,"satellites":{"used":8,"visible":14},"serial":0}
+{"class":"TPV","device":"/dev/ttyACM0","tag":"fpv","mode":0,"lat":0,"lon":0,"alt":0,"time":"2026-12-27T21:20:01.000Z","eph":99}
+{"class":"TPV","device":"/dev/ttyACM0","tag":"fpv","mode":2,"lat":38.604912345,"lon":-77.340612345,"alt":45.678,"time":"2026-12-27T21:22:05.000Z","eph":3.2,"epx":4.1,"epy":2.9,"track":180.5,"speed":0.42}
+{"class":"TPV","device":"/dev/ttyACM0","tag":"fpv","mode":3,"lat":38.604950000,"lon":-77.340650000,"alt":46.100,"time":"2026-12-27T21:22:06.000Z","epx":3.5,"epy":2.5}
+{"class":"TPV","device":"/dev/ttyACM0","tag":"fpv","mode":0,"lat":0,"lon":0,"alt":0,"time":"2026-12-27T21:22:07.000Z","eph":99}

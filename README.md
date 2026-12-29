@@ -14,9 +14,12 @@ surveys, wardriving). Passive reception of publicly broadcast beacons only.
 
 - **Phase 1 (renderer): done.** Parser for the Pager/NetRider CSV dialect
   (plus classic WigleWifi-1.6 fallback), filters, AP summaries, interactive
-  HTML map, static PNG map, CLI, 60-test suite.
-- **Phase 2 (custom `ap-survey` payload): planned.** See
-  `~/.opencode/plan/pager-wifi-heatmap-plan.md`.
+  HTML map, static PNG map, CLI, test suite.
+- **Phase 2 (`ap-survey` payload): built, awaiting on-device verification.**
+  Targeted AP/SSID survey with live RSSI readout and a ringtone/vibration
+  alert when enough data has been collected for a good heatmap; writes
+  Pager-dialect CSV loot. See [payload/ap-survey/README.md](payload/ap-survey/README.md)
+  for install, usage, and the on-device test checklist.
 - **Phase 3 (polish): planned.**
 
 ## Install
@@ -29,8 +32,12 @@ uv sync
 
 ## Quick start
 
-1. **Collect** on the Pager: run NetRider (or Recon → Wigle Mode) with the
-   glytch GPS Mod attached. Sessions land in `/mmc/root/loot/wigle/`.
+1. **Collect** on the Pager: run NetRider (or Recon → Wigle Mode), or the
+   custom **AP Survey** payload for targeted SSID/AP surveys with live
+   signal readout and a "heatmap-ready" alert (`tools/install-payload.sh`
+   installs it). With the glytch GPS Mod attached, sessions land in
+   `/mmc/root/loot/wigle/` (NetRider) or `/mmc/root/loot/ap-survey/` (AP
+   Survey payload).
 
 2. **Pull** the loot to your workstation (Pager is `root@172.16.52.1`):
 
@@ -140,6 +147,9 @@ heatmap/            the Python package (parser, model, renderers, CLI)
   render_html.py    interactive HTML maps (Leaflet + smoothed signal field)
   serve.py          local HTTP server + tile proxy (`heatmap serve`)
   cli.py            `heatmap inspect|render|merge|serve`
-tools/pull-loot.sh  scp loot off the Pager
+payload/ap-survey/  Pager payload: targeted AP/SSID surveys with live RSSI
+                    and a heatmap-ready notification (bash + awk, no python)
+tools/pull-loot.sh       scp loot off the Pager
+tools/install-payload.sh scp the ap-survey payload onto the Pager
 tests/              pytest suite + real-data fixtures
 ```
