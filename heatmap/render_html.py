@@ -534,11 +534,25 @@ function drawField(rows) {
   const sigmaEff = Math.sqrt(r * r + r);  // box^3 kernel ~= Gaussian sigma
   const denRef = 1 / (2 * Math.PI * sigmaEff * sigmaEff);  // lone-observation peak
 
+  // The field pane lives inside .leaflet-map-pane, which keeps a residual
+  // translate after every pan (verified: matrix(1,0,0,1,dx,dy) persists at
+  // moveend).  Drawing container coords into the pane bakes that offset in
+  // and the field drifts further with each drag.  Work in LAYER points —
+  // the pane-local space Leaflet's own overlays use — and move the canvas
+  // itself to the layer window of the current viewport, so it covers
+  // exactly what the user sees, mid-drag (pane translate glues it to the
+  // map) and at rest (redraw recenters it).
+  const origin = map.containerPointToLayerPoint([0, 0]);
+  fieldCanvas.style.left = origin.x + "px";
+  fieldCanvas.style.top = origin.y + "px";
+  fieldCanvas.style.width = size.x + "px";
+  fieldCanvas.style.height = size.y + "px";
+
   const num = new Float32Array(gw * gh);
   const den = new Float32Array(gw * gh);
   for (const row of rows) {
-    const p = map.latLngToContainerPoint([row[LAT], row[LON]]);
-    const x = p.x / sx, y = p.y / sy;
+    const p = map.containerPointToLayerPoint(map.latLngToContainerPoint([row[LAT], row[LON]]));
+    const x = (p.x - origin.x) / sx, y = (p.y - origin.y) / sy;
     if (x < -0.5 || y < -0.5 || x > gw + 0.5 || y > gh + 0.5) continue;
     const t = Math.max(0.05, Math.min(1, (row[RSSI] + 95) / 65));
     splat(num, den, gw, gh, x, y, t);
@@ -554,8 +568,6 @@ function drawField(rows) {
     fieldCanvas.width = gw;
     fieldCanvas.height = gh;
   }
-  fieldCanvas.style.width = size.x + "px";
-  fieldCanvas.style.height = size.y + "px";
   const ctx = fieldCanvas.getContext("2d");
   const img = ctx.createImageData(gw, gh);
   const density = state.heatMode === "density";
