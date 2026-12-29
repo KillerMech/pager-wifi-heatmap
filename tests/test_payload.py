@@ -380,24 +380,29 @@ esac
 ''')
     stub("TEXT_PICKER", 'echo "dryrun-session"\n')
     stub("NUMBER_PICKER", "echo 20\n")
-    # Confirmed everywhere: start the survey, and stop when it says enough.
-    stub("CONFIRMATION_DIALOG", "echo 1\n")
+    # Dialog stubs are text-aware: confirm the start and the sufficiency
+    # prompt; cancel the periodic stop prompt (and, in the no-GPS test, the
+    # keep-waiting prompt).
+    stub("CONFIRMATION_DIALOG",
+         'case "$1" in\n'
+         '    *"Stop now?"*) echo 0 ;;\n'
+         '    *"Keep waiting?"*) echo 0 ;;\n'
+         '    *) echo 1 ;;\n'
+         'esac\n')
     stub("LOG", 'echo "$@"\n')
-    stub("START_SPINNER", "exit 0\n")
-    stub("STOP_SPINNER", "exit 0\n")
     stub("RINGTONE", "exit 0\n")
     stub("VIBRATE", "exit 0\n")
     stub("PROMPT", "exit 0\n")
     stub("ERROR_DIALOG", "exit 0\n")
     stub("MAC_PICKER", "echo 00:11:22:33:44:55\n")
-    # Button listener: fires (and thus stops) after 2 s if "enough" never does.
-    stub("WAIT_FOR_BUTTON_PRESS", "sleep 2\n")
 
     env = dict(os.environ)
     env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
     env["_PAYLOAD_HOME"] = str(PAYLOAD_DIR)
     env["APSW_SESS_ROOT"] = str(loot_dir)
     env["APSW_CYCLE_GAP"] = "0"
+    env["APSW_POLL_S"] = "0.2"  # keep GPS-wait polls fast in tests
+    env["APSW_STOP_PROMPT_S"] = "30"
 
     r = subprocess.run([BASH, str(PAYLOAD)], capture_output=True, text=True,
                        timeout=90, env=env, cwd=str(tmp_path))
@@ -421,7 +426,7 @@ esac
     assert m["mode"] == "dwell"
     assert m["target_kind"] == ""
     assert m["rows_written"] == len(df)
-    assert m["stop_reason"] in ("enough", "button")
+    assert m["stop_reason"] in ("enough", "prompt")
     assert m["min_samples"] == 20
 
 
@@ -536,24 +541,28 @@ esac
 ''')
     stub("TEXT_PICKER", 'echo "band-test"\n')
     stub("NUMBER_PICKER", "echo 20\n")
-    stub("CONFIRMATION_DIALOG", "echo 1\n")
+    stub("CONFIRMATION_DIALOG",
+         'case "$1" in\n'
+         '    *"Stop now?"*) echo 0 ;;\n'
+         '    *"Keep waiting?"*) echo 0 ;;\n'
+         '    *) echo 1 ;;\n'
+         'esac\n')
     stub("LOG", 'echo "$@"\n')
-    stub("START_SPINNER", "exit 0\n")
-    stub("STOP_SPINNER", "exit 0\n")
     stub("RINGTONE", f'echo "$*" >> "{ringlog}"\nexit 0\n')
     stub("VIBRATE", f'echo "$*" >> "{ringlog}"\nexit 0\n')
     stub("LED", f'echo "$*" >> "{ledlog}"\nexit 0\n')
     stub("PROMPT", "exit 0\n")
     stub("ERROR_DIALOG", "exit 0\n")
     stub("MAC_PICKER", "echo 00:11:22:33:44:55\n")
-    stub("WAIT_FOR_BUTTON_PRESS", "sleep 4\n")
 
     env = dict(os.environ)
     env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
     env["_PAYLOAD_HOME"] = str(PAYLOAD_DIR)
     env["APSW_SESS_ROOT"] = str(loot_dir)
     env["APSW_CYCLE_GAP"] = "0"
+    env["APSW_POLL_S"] = "0.2"  # keep GPS-wait polls fast in tests
     env["APSW_LOST_CYCLES"] = "2"  # env overrides the built-in default
+    env["APSW_STOP_PROMPT_S"] = "15"
 
     r = subprocess.run([BASH, str(PAYLOAD)], capture_output=True, text=True,
                        timeout=90, env=env, cwd=str(tmp_path))
@@ -582,3 +591,102 @@ esac
     df, _ = wigle_csv.parse_file(csvs[0])
     assert set(df["bssid"]) == {"90:CA:FA:22:74:DE"}
     assert len(df) >= 2
+
+
+# ---------------------------------------------------------------------------
+# On-device UI-trap regressions (field report 2026-12-29)
+# ---------------------------------------------------------------------------
+
+def test_payload_ui_deadlock_guards():
+    """The field trap: a background WAIT_FOR_BUTTON_PRESS listener and an
+    uncaptured START_SPINNER id left an unanswerable window open until the
+    payload had to be force-killed.  Guard both regressions at source level.
+    """
+    import re
+
+    text = PAYLOAD.read_text()
+    # No line invokes a background button listener or a bare STOP_SPINNER
+    # (prose mentions in comments are fine; command positions are not).
+    assert re.search(r"(^|\n)\s*\(?\s*WAIT_FOR_BUTTON_PRESS\b", text) is None
+    assert re.search(r"(^|\n)\s*\(?\s*STOP_SPINNER\b", text) is None
+    assert re.search(r"(^|\n)\s*\(?\s*START_SPINNER\b", text) is None
+    # Every blocking wait has an answerable escape hatch.
+    assert "Survey running. Stop now?" in text
+    assert "No GPS fix yet. Keep waiting?" in text
+    assert "Heatmap-ready. Stop here?" in text
+
+
+def test_payload_no_gps_fix_cancels_cleanly(tmp_path):
+    """With no GPS fix at all, the payload must offer the keep-waiting prompt
+    and exit cleanly (stop_reason cancelled-no-gps) - the window that trapped
+    the field session is gone, and the prompt is always answerable."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    loot_dir = tmp_path / "loot"
+
+    fixture = (FIXTURES / "iw-scan-sample.txt").read_text()
+    scan = tmp_path / "scan.txt"
+    scan.write_text(fixture)
+
+    def stub(name, body):
+        p = bin_dir / name
+        p.write_text("#!/bin/bash\n" + body)
+        p.chmod(0o755)
+
+    stub("iw", f'''
+if [ "$1" = "dev" ] && [ -z "${{2:-}}" ]; then
+    printf 'phy#0\\n\\tInterface wlan0\\n\\t\\tifindex 3\\n\\t\\taddr 00:11:22:33:44:55\\n\\t\\ttype managed\\n'
+elif [ "${{3:-}}" = "scan" ]; then
+    cat "{scan}"
+fi
+''')
+    # gpspipe that never produces a TPV line.
+    stub("gpspipe", "sleep 60\n")
+    stub("LIST_PICKER", rf'''
+NFILE="{tmp_path}/lp.n"
+n=$(cat "$NFILE" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$NFILE"
+case "$n" in
+    1) echo "Dwell (indoor)" ;;
+    2) echo "The First  (-42 dBm, 1 AP)" ;;
+    3) echo "Quick 20/4" ;;
+    4) echo "Unlimited" ;;
+    *) idx=$#; eval "echo \"\${{idx}}\"" ;;
+esac
+''')
+    stub("TEXT_PICKER", 'echo "nogps-session"\n')
+    stub("NUMBER_PICKER", "echo 20\n")
+    stub("CONFIRMATION_DIALOG",
+         'case "$1" in\n'
+         '    *"Keep waiting?"*) echo 0 ;;\n'
+         '    *) echo 1 ;;\n'
+         'esac\n')
+    stub("LOG", 'echo "$@"\n')
+    for name in ("RINGTONE", "VIBRATE", "LED", "PROMPT", "ERROR_DIALOG"):
+        stub(name, "exit 0\n")
+    stub("MAC_PICKER", "echo 00:11:22:33:44:55\n")
+
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+    env["_PAYLOAD_HOME"] = str(PAYLOAD_DIR)
+    env["APSW_SESS_ROOT"] = str(loot_dir)
+    env["APSW_CYCLE_GAP"] = "0"
+    env["APSW_POLL_S"] = "0.2"  # keep GPS-wait polls fast in tests
+    env["APSW_FIX_WAIT_S"] = "1"
+    env["APSW_STOP_PROMPT_S"] = "300"
+
+    r = subprocess.run([BASH, str(PAYLOAD)], capture_output=True, text=True,
+                       timeout=60, env=env, cwd=str(tmp_path))
+    assert r.returncode == 0, f"rc={r.returncode}\n{r.stdout[-3000:]}\n{r.stderr[-2000:]}"
+    assert "Waiting for GPS fix" in r.stdout
+
+    metas = sorted(loot_dir.rglob("meta.json"))
+    assert len(metas) == 1
+    m = json.loads(metas[0].read_text())
+    assert m["stop_reason"] == "cancelled-no-gps"
+
+    csvs = sorted(loot_dir.rglob("session.csv"))
+    assert len(csvs) == 1
+    df, _ = wigle_csv.parse_file(csvs[0])
+    assert len(df) == 0  # nothing written without a fix

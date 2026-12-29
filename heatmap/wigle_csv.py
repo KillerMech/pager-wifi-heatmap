@@ -206,10 +206,15 @@ def parse_timestamp(value) -> int | None:
         return int(dt.timestamp())
     except ValueError:
         pass
-    try:
-        return int(float(s))
-    except ValueError:
-        return None
+    # Bare epoch seconds only: require a plausible magnitude (>= 9 integer
+    # digits, i.e. after ~2001) so short numbers like "2026" are not silently
+    # read as 1970 timestamps.
+    if re.fullmatch(r"\d{9,}(\.\d+)?", s):
+        try:
+            return int(float(s))
+        except ValueError:
+            pass
+    return None
 
 
 # ---------------------------------------------------------------------------

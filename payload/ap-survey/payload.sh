@@ -31,15 +31,14 @@ fi
 # Survey-feedback tunables (ap-survey.conf or environment override these).
 : "${APSW_LOST_CYCLES:=3}"     # consecutive silent cycles before "signal lost"
 : "${APSW_BAND_CONFIRM:=2}"    # consecutive cycles in a new band before alerting
+: "${APSW_STOP_PROMPT_S:=300}" # how often the "stop now?" prompt appears
+: "${APSW_POLL_S:=3}"          # pause between GPS polls while waiting for a fix
 
 WORK="/tmp/ap-survey.$$"
 mkdir -p "$WORK" || { LOG red "cannot create $WORK"; exit 1; }
 
 CLEANED=0
 GPS_PID=""
-LISTENER_PID=""
-SPINNER_ON=0
-STOP_FILE="$WORK/stop"
 SESS_DIR=""
 CSV=""
 STOP_REASON=""
@@ -80,9 +79,7 @@ EOF
 cleanup() {
     [ "$CLEANED" = 1 ] && return 0
     CLEANED=1
-    [ -n "$LISTENER_PID" ] && kill "$LISTENER_PID" 2>/dev/null
     [ -n "$GPS_PID" ] && kill "$GPS_PID" 2>/dev/null
-    [ "$SPINNER_ON" = 1 ] && command -v STOP_SPINNER >/dev/null 2>&1 && STOP_SPINNER >/dev/null 2>&1
     command -v LED >/dev/null 2>&1 && LED OFF >/dev/null 2>&1
     write_meta "${STOP_REASON:-interrupted}"
     rm -rf "$WORK" 2>/dev/null
@@ -92,14 +89,13 @@ trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
-# Button listener: B anywhere stops the survey.  Only started once all
-# dialogs are done, and B is also the dialogs' cancel key, so a stray press
-# during a dialog always means "stop" anyway.
-start_listener() {
-    command -v WAIT_FOR_BUTTON_PRESS >/dev/null 2>&1 || return 0
-    ( WAIT_FOR_BUTTON_PRESS B >/dev/null 2>&1; touch "$STOP_FILE" ) &
-    LISTENER_PID=$!
-}
+# NOTE: there is deliberately no background button listener.  A field test
+# (2026-12-29) trapped a session in an open UI window: a concurrent
+# WAIT_FOR_BUTTON_PRESS competes with foreground dialogs/spinners for the
+# single button-input channel, so the open window could not be answered and
+# the payload had to be force-killed.  Stopping is done through answerable
+# blocking dialogs instead: the periodic "stop now?" prompt, the GPS-wait
+# prompt, the sufficiency dialog, and the optional time box.
 
 # --- signal-band feedback (the "signal beacon") -----------------------------
 #
@@ -382,45 +378,37 @@ START_EPOCH=$(date +%s)
 write_meta "running"
 
 LOG "ap-survey v$APSW_VERSION | mode=$SMODE | target: ${TVAL:-all APs}"
-LOG "Alert at ${MIN_SAMP} samples / ${MIN_CELLS} spots. Press B to stop."
+LOG "Alert at ${MIN_SAMP} samples / ${MIN_CELLS} spots. A stop prompt appears every $(( (APSW_STOP_PROMPT_S + 59) / 60 )) min."
 if [ -z "$TKIND" ]; then
     LOG yellow "No target: band/loss alerts need an SSID or BSSID target - running without them."
 fi
 
-# --- wait for the first GPS fix (B cancels) ---------------------------------
-
-start_listener
+# --- wait for the first GPS fix ---------------------------------------------
+#
+# No START_SPINNER here on purpose: the firmware spinner prints an id that
+# STOP_SPINNER <id> requires to close it, and the field-trapped session was
+# stuck behind exactly such a window.  Progress is logged instead; the only
+# blocking UI is the periodic "keep waiting?" prompt, which is always
+# answerable (B cancels it).
 led_set 0 255 255  # cyan: searching for GPS
 fixwait_end=$(( $(date +%s) + APSW_FIX_WAIT_S ))
-if command -v START_SPINNER >/dev/null 2>&1; then
-    START_SPINNER "Waiting for GPS"
-    SPINNER_ON=1
-fi
+WAIT_N=0
 while :; do
-    [ -e "$STOP_FILE" ] && { STOP_REASON="button"; break; }
     [ -n "$(apsw_gps_read "$WORK/gps.jsonl")" ] && break
-    if [ "$(date +%s)" -ge "$fixwait_end" ]; then
-        if [ "$SPINNER_ON" = 1 ] && command -v STOP_SPINNER >/dev/null 2>&1; then
-            STOP_SPINNER >/dev/null 2>&1
-            SPINNER_ON=0
-        fi
+    NOW=$(( $(date +%s) ))
+    WAIT_N=$((WAIT_N + 1))
+    [ $((WAIT_N % 10)) -eq 1 ] &&
+        LOG yellow "Waiting for GPS fix ($((NOW - START_EPOCH))s elapsed; cancel prompt in up to ${APSW_FIX_WAIT_S}s)"
+    if [ "$NOW" -ge "$fixwait_end" ]; then
         resp=$(CONFIRMATION_DIALOG "No GPS fix yet. Keep waiting?") || resp=0
         if [ "$resp" != "${DUCKYSCRIPT_USER_CONFIRMED:-1}" ]; then
             STOP_REASON="cancelled-no-gps"
             break
         fi
-        fixwait_end=$(( $(date +%s) + APSW_FIX_WAIT_S ))
-        if command -v START_SPINNER >/dev/null 2>&1; then
-            START_SPINNER "Waiting for GPS"
-            SPINNER_ON=1
-        fi
+        fixwait_end=$(( NOW + APSW_FIX_WAIT_S ))
     fi
-    sleep 3
+    sleep "$APSW_POLL_S"
 done
-if [ "$SPINNER_ON" = 1 ] && command -v STOP_SPINNER >/dev/null 2>&1; then
-    STOP_SPINNER >/dev/null 2>&1
-    SPINNER_ON=0
-fi
 
 # --- main survey loop -------------------------------------------------------
 
@@ -431,20 +419,34 @@ EMPTY_WARNED=0
 S_SAMPLES=0; S_CELLS=0; S_BEST=0; S_AVG=0
 CUR_BAND=-1; PEND_BAND=-1; PEND_N=0; BEST_BAND=9
 LOST_STREAK=0; LOST_FLAG=0
+LAST_PROMPT=$(date +%s)
 
 while :; do
-    [ -e "$STOP_FILE" ] && { STOP_REASON="button"; break; }
+    # The GPS-wait loop above may have exited via its cancel prompt; never
+    # enter the survey loop in that case (it would spin "waiting for GPS"
+    # until the next stop prompt).
+    [ -n "$STOP_REASON" ] && break
     NOW=$(date +%s)
     if [ -n "$DEADLINE" ] && [ "$NOW" -ge "$DEADLINE" ]; then
         STOP_REASON="time"
         break
+    fi
+    # Periodic stop prompt: the responsive, documented way to halt a running
+    # survey (no background button listener - see the note near the top).
+    if [ $((NOW - LAST_PROMPT)) -ge "$APSW_STOP_PROMPT_S" ]; then
+        LAST_PROMPT=$NOW
+        resp=$(CONFIRMATION_DIALOG "Survey running. Stop now?") || resp=0
+        if [ "$resp" != "${DUCKYSCRIPT_USER_CONFIRMED:-1}" ]; then
+            STOP_REASON="prompt"
+            break
+        fi
     fi
 
     fixline=$(apsw_gps_read "$WORK/gps.jsonl")
     if [ -z "$fixline" ]; then
         HELD=$((HELD + 1))
         LOG yellow "Waiting for GPS fix..."
-        sleep 3
+        sleep "$APSW_POLL_S"
         continue
     fi
     # shellcheck disable=SC2086
@@ -459,7 +461,7 @@ while :; do
             if [ "$AGE" -ge "$APSW_STALE_FIX_S" ]; then
                 HELD=$((HELD + 1))
                 LOG yellow "GPS fix is ${AGE}s old - waiting for a fresh one"
-                sleep 3
+                sleep "$APSW_POLL_S"
                 continue
             fi
         }

@@ -17,7 +17,7 @@ APSW_VERSION="1.1.0"
 : "${APSW_RSSI_STEP:=6}"        # track-mode: dBm improvement that re-logs at same spot
 : "${APSW_CELL_M:=20}"          # spatial cell size (m) for the sufficiency counter
 : "${APSW_STALE_FIX_S:=90}"     # a GPS fix older than this is not trusted
-: "${APSW_FIX_WAIT_S:=300}"     # max seconds to wait for the first fix before asking
+: "${APSW_FIX_WAIT_S:=120}"     # max seconds to wait for the first fix before asking
 : "${APSW_CYCLE_GAP:=1}"        # pause between scan cycles, seconds
 
 # ---------------------------------------------------------------------------

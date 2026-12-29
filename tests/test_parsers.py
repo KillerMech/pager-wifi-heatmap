@@ -12,6 +12,7 @@ from heatmap.wigle_csv import (
     detect_dialect,
     load_observations,
     parse_file,
+    parse_timestamp,
 )
 
 FIX = Path(__file__).parent / "fixtures"
@@ -24,6 +25,17 @@ def _ts(s: str) -> int:
         .replace(tzinfo=timezone.utc)
         .timestamp()
     )
+
+
+def test_parse_timestamp():
+    assert parse_timestamp("2026-12-27 21:22:06") == _ts("2026-12-27 21:22:06")
+    assert parse_timestamp("1766870526") == 1766870526
+    assert parse_timestamp("1766870526.0") == 1766870526
+    # Short numbers are not plausible epoch seconds and must not parse.
+    assert parse_timestamp("2026") is None
+    assert parse_timestamp("12345") is None
+    assert parse_timestamp("") is None
+    assert parse_timestamp(None) is None
 
 
 # ---------------------------------------------------------------------------

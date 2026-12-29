@@ -73,8 +73,9 @@ anything missing at startup.
 Optional config: drop an `ap-survey.conf` (shell KEY=VALUE) next to
 `payload.sh` to override tunables: `APSW_TTL_S` (120), `APSW_MOVE_MIN_M` (8),
 `APSW_RSSI_STEP` (6), `APSW_CELL_M` (20), `APSW_STALE_FIX_S` (90),
-`APSW_FIX_WAIT_S` (300), `APSW_CYCLE_GAP` (1), `APSW_BANDS` (-50 -60 -67
--74 -81 -90), `APSW_LOST_CYCLES` (3), `APSW_BAND_CONFIRM` (2).
+`APSW_FIX_WAIT_S` (120), `APSW_CYCLE_GAP` (1), `APSW_POLL_S` (3),
+`APSW_BANDS` (-50 -60 -67 -74 -81 -90), `APSW_LOST_CYCLES` (3),
+`APSW_BAND_CONFIRM` (2), `APSW_STOP_PROMPT_S` (300).
 
 ## Field notes
 

@@ -80,9 +80,9 @@ def cmd_inspect(args) -> int:
         name = Path(m["src"]).name
         if len(name) > 50:
             name = name[:47] + "..."
-        print(f"{name:<52} {m.get('rows', 0):>6} {m.get('rows_ble', 0):>5} "
+        print(f"{name:<52} {m.get('rows_total', 0):>6} {m.get('rows_ble', 0):>5} "
               f"{m.get('rows_nofix', 0):>6}  {m.get('dialect', '?')}")
-        total_rows += m.get("rows", 0)
+        total_rows += m.get("rows_total", 0)
         total_ble += m.get("rows_ble", 0)
         total_nofix += m.get("rows_nofix", 0)
     print("-" * 88)
