@@ -307,3 +307,31 @@ apsw_bssid_options() {
          END { for (m in b) printf "%s  (%d dBm, ch %s)\n", m, b[m], ch[m] }' "$1" \
     | sort -t'(' -k2,2nr
 }
+
+# ---------------------------------------------------------------------------
+# RSSI band feedback (the "signal beacon" for walking surveys)
+# ---------------------------------------------------------------------------
+
+#: Band thresholds in dBm, strongest first: band 0 (red) is >= first
+#: threshold, band 1 (orange) below it, ..., band 5 (light blue) is the
+#: weakest band.  Heard-but-fainter-than-the-last-threshold stays band 5;
+#: signal *loss* is "target not heard at all", not a band.
+: "${APSW_BANDS:=-50 -60 -67 -74 -81 -90}"
+
+# apsw_band_for RSSI [THRESHOLDS...]
+#
+# Map an RSSI to a band index 0-5 (0 = strongest/red ... 5 = weakest/
+# light-blue).  THRESHOLDS is a descending space-separated list of dBm
+# values (default $APSW_BANDS).  Pure function - unit-testable.
+apsw_band_for() {
+    local r=$1 t band=0
+    for t in ${@:2}; do
+        if [ "$r" -lt "$t" ]; then
+            band=$((band + 1))
+        else
+            break
+        fi
+    done
+    [ "$band" -gt 5 ] && band=5
+    echo "$band"
+}

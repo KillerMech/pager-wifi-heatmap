@@ -423,3 +423,152 @@ esac
     assert m["rows_written"] == len(df)
     assert m["stop_reason"] in ("enough", "button")
     assert m["min_samples"] == 20
+
+
+# ---------------------------------------------------------------------------
+# RSSI band feedback
+# ---------------------------------------------------------------------------
+
+def test_band_for():
+    th = "-50 -60 -67 -74 -81 -90"
+
+    def band(r):
+        return int(run_lib("apsw_band_for", r, th).strip())
+
+    assert band(-30) == 0
+    assert band(-50) == 0   # threshold itself is inside the stronger band
+    assert band(-51) == 1
+    assert band(-60) == 1
+    assert band(-67) == 2
+    assert band(-74) == 3
+    assert band(-81) == 4
+    assert band(-90) == 5
+    assert band(-95) == 5   # heard but fainter than the last threshold: light blue
+    assert band(-100) == 5
+
+
+def _drop_bss(text, mac_frag):
+    """Remove every BSS block whose MAC contains mac_frag."""
+    out, skip = [], False
+    for line in text.splitlines(keepends=True):
+        if line.startswith("BSS ") and mac_frag in line:
+            skip = True
+            continue
+        if line.startswith("BSS "):
+            skip = False
+        if not skip:
+            out.append(line)
+    return "".join(out)
+
+
+def test_payload_band_feedback_dry_run(tmp_path):
+    """Targeted survey: red band at -42, blue at -75, then signal loss.
+
+    The scan fixture varies by cycle number (strong / weak / target
+    removed), so the assertions are deterministic regardless of machine
+    speed: the first heard cycle announces RED, two weak cycles confirm
+    BLUE, and two silent cycles fire the loss alert.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    loot_dir = tmp_path / "loot"
+    ringlog = tmp_path / "ringtones.log"
+
+    fixture = (FIXTURES / "iw-scan-sample.txt").read_text()
+    strong = tmp_path / "scan_strong.txt"
+    strong.write_text(fixture)
+    weak = tmp_path / "scan_weak.txt"
+    weak.write_text(fixture.replace("signal: -42.00 dBm",
+                                    "signal: -75.00 dBm", 1))
+    lost = tmp_path / "scan_lost.txt"
+    lost.write_text(_drop_bss(fixture, "90:ca:fa:22:74:de"))
+
+    def stub(name, body):
+        p = bin_dir / name
+        p.write_text("#!/bin/bash\n" + body)
+        p.chmod(0o755)
+
+    stub("iw", f'''
+if [ "$1" = "dev" ] && [ -z "${{2:-}}" ]; then
+    printf 'phy#0\\n\\tInterface wlan0\\n\\t\\tifindex 3\\n\\t\\taddr 00:11:22:33:44:55\\n\\t\\ttype managed\\n'
+elif [ "${{3:-}}" = "scan" ]; then
+    NFILE="{state_dir}/iw.n"
+    n=$(cat "$NFILE" 2>/dev/null || echo 0)
+    n=$((n + 1))
+    echo "$n" > "$NFILE"
+    if [ "$n" -le 2 ]; then
+        cat "{strong}"
+    elif [ "$n" -le 4 ]; then
+        cat "{weak}"
+    else
+        cat "{lost}"
+    fi
+fi
+''')
+    stub("gpspipe", '''
+i=0
+while :; do
+    i=$((i + 1))
+    lat=$(awk -v i="$i" 'BEGIN {printf "%.6f", 38.6 + i * 0.0004}')
+    lon=$(awk -v i="$i" 'BEGIN {printf "%.6f", -77.34 + i * 0.0002}')
+    ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    printf '{"class":"TPV","mode":3,"lat":%s,"lon":%s,"alt":10,"time":"%s","eph":2,"epx":3,"epy":2}\\n' "$lat" "$lon" "$ts"
+    sleep 0.15
+done
+''')
+    # 1=mode, 2=target (The First, single BSS -> no sub-picker), 3=threshold,
+    # 4=stop-after, then defaults.
+    stub("LIST_PICKER", rf'''
+NFILE="{state_dir}/lp.n"
+n=$(cat "$NFILE" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$NFILE"
+case "$n" in
+    1) echo "Dwell (indoor)" ;;
+    2) echo "The First  (-42 dBm, 1 AP)" ;;
+    3) echo "Quick 20/4" ;;
+    4) echo "Unlimited" ;;
+    *) idx=$#; eval "echo \"\${{idx}}\"" ;;
+esac
+''')
+    stub("TEXT_PICKER", 'echo "band-test"\n')
+    stub("NUMBER_PICKER", "echo 20\n")
+    stub("CONFIRMATION_DIALOG", "echo 1\n")
+    stub("LOG", 'echo "$@"\n')
+    stub("START_SPINNER", "exit 0\n")
+    stub("STOP_SPINNER", "exit 0\n")
+    stub("RINGTONE", f'echo "$*" >> "{ringlog}"\nexit 0\n')
+    stub("VIBRATE", f'echo "$*" >> "{ringlog}"\nexit 0\n')
+    stub("PROMPT", "exit 0\n")
+    stub("ERROR_DIALOG", "exit 0\n")
+    stub("MAC_PICKER", "echo 00:11:22:33:44:55\n")
+    stub("WAIT_FOR_BUTTON_PRESS", "sleep 4\n")
+
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+    env["_PAYLOAD_HOME"] = str(PAYLOAD_DIR)
+    env["APSW_SESS_ROOT"] = str(loot_dir)
+    env["APSW_CYCLE_GAP"] = "0"
+    env["APSW_LOST_CYCLES"] = "2"  # env overrides the built-in default
+
+    r = subprocess.run([BASH, str(PAYLOAD)], capture_output=True, text=True,
+                       timeout=90, env=env, cwd=str(tmp_path))
+    assert r.returncode == 0, f"rc={r.returncode}\n{r.stdout[-3000:]}\n{r.stderr[-2000:]}"
+
+    rings = ringlog.read_text() if ringlog.exists() else ""
+    assert "APSWRed" in rings, rings       # first heard cycle: red zone
+    assert "APSWBlue" in rings, rings      # weak cycles confirm blue zone
+    assert "APSWLost" in rings, rings      # silent cycles: loss alert
+    out = r.stdout
+    assert "RED zone" in out
+    assert "BLUE zone" in out
+    assert "SIGNAL LOST" in out
+
+    # Only The First was logged (target filter), during the heard phases.
+    csvs = sorted(loot_dir.rglob("session.csv"))
+    assert len(csvs) == 1
+    df, _ = wigle_csv.parse_file(csvs[0])
+    assert set(df["bssid"]) == {"90:CA:FA:22:74:DE"}
+    assert len(df) >= 2

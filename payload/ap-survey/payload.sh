@@ -26,6 +26,10 @@ if [ -f "$APSW_HOME/ap-survey.conf" ]; then
     . "$APSW_HOME/ap-survey.conf"
 fi
 
+# Survey-feedback tunables (ap-survey.conf or environment override these).
+: "${APSW_LOST_CYCLES:=3}"     # consecutive silent cycles before "signal lost"
+: "${APSW_BAND_CONFIRM:=2}"    # consecutive cycles in a new band before alerting
+
 WORK="/tmp/ap-survey.$$"
 mkdir -p "$WORK" || { LOG red "cannot create $WORK"; exit 1; }
 
@@ -92,6 +96,66 @@ start_listener() {
     command -v WAIT_FOR_BUTTON_PRESS >/dev/null 2>&1 || return 0
     ( WAIT_FOR_BUTTON_PRESS B >/dev/null 2>&1; touch "$STOP_FILE" ) &
     LISTENER_PID=$!
+}
+
+# --- signal-band feedback (the "signal beacon") -----------------------------
+#
+# Each map color band gets a distinct ringtone+vibration and a colored log
+# line, so a walking surveyor hears where they are relative to the target:
+# walking toward it climbs red, away it steps down blue -> light blue, and
+# total signal loss (past the coverage edge) gets its own urgent triple-pulse
+# alert.  Bands only make sense with a target selected (SSID or BSSID).
+
+band_tone() {  # band index -> RTTTL string
+    case "$1" in
+        0) echo "APSWRed:d=16,o=6,b=240:16c,16e,16g,16c" ;;      # high, fast, up
+        1) echo "APSWOrange:d=16,o=6,b=180:16g,16e,16c" ;;       # high, down
+        2) echo "APSWYellow:d=16,o=5,b=180:16c,16e,16g" ;;       # mid, up
+        3) echo "APSWGreen:d=8,o=5,b=160:8c,8g" ;;               # mid, two up
+        4) echo "APSWBlue:d=8,o=4,b=160:8g,8c" ;;                # low, two down
+        5) echo "APSWLightBlue:d=4,o=4,b=120:4g" ;;              # low, single
+    esac
+}
+
+band_color() {  # band index -> LOG color
+    case "$1" in
+        0|1) echo "red" ;;
+        2)   echo "yellow" ;;
+        3)   echo "green" ;;
+        *)   echo "blue" ;;
+    esac
+}
+
+band_name() {
+    case "$1" in
+        0) echo "RED" ;;
+        1) echo "ORANGE" ;;
+        2) echo "YELLOW" ;;
+        3) echo "GREEN" ;;
+        4) echo "BLUE" ;;
+        *) echo "LIGHT-BLUE" ;;
+    esac
+}
+
+play_tone() {  # play_tone RTTTL - ringtone+vibration, never fatal
+    command -v RINGTONE >/dev/null 2>&1 || return 0
+    RINGTONE vibrate "$1" >/dev/null 2>&1 ||
+        VIBRATE "$1" >/dev/null 2>&1 || true
+}
+
+notify_band() {  # notify_band BAND RSSI
+    play_tone "$(band_tone "$1")"
+    LOG "$(band_color "$1")" ">> $(band_name "$1") zone: $2 dBm"
+}
+
+notify_lost() {  # very distinct: urgent low triple pulse
+    play_tone "APSWLost:d=8,o=3,b=120:4c,16p,4c,16p,4c"
+    LOG red "!! SIGNAL LOST - target not heard for $APSW_LOST_CYCLES cycles - at/past the coverage edge"
+}
+
+notify_reacquired() {  # notify_reacquired RSSI
+    play_tone "APSWBack:d=16,o=5,b=200:16c,16g"
+    LOG green ">> signal reacquired: $1 dBm"
 }
 
 # --- bootstrap -------------------------------------------------------------
@@ -281,6 +345,9 @@ write_meta "running"
 
 LOG "ap-survey v$APSW_VERSION | mode=$SMODE | target: ${TVAL:-all APs}"
 LOG "Alert at ${MIN_SAMP} samples / ${MIN_CELLS} spots. Press B to stop."
+if [ -z "$TKIND" ]; then
+    LOG yellow "No target: band/loss alerts need an SSID or BSSID target - running without them."
+fi
 
 # --- wait for the first GPS fix (B cancels) ---------------------------------
 
@@ -323,6 +390,8 @@ FROZEN=0
 EMPTY_STREAK=0
 EMPTY_WARNED=0
 S_SAMPLES=0; S_CELLS=0; S_BEST=0; S_AVG=0
+CUR_BAND=-1; PEND_BAND=-1; PEND_N=0; BEST_BAND=9
+LOST_STREAK=0; LOST_FLAG=0
 
 while :; do
     [ -e "$STOP_FILE" ] && { STOP_REASON="button"; break; }
@@ -399,6 +468,46 @@ while :; do
         LOG "no target heard | s ${S_SAMPLES}/${MIN_SAMP} spots ${S_CELLS}/${MIN_CELLS} | best ${S_BEST} avg ${S_AVG}"
     fi
 
+    # Band/loss feedback (targeted surveys only): a distinct ringtone +
+    # colored log line per map-color band, a confirm-after-N-cycles debounce
+    # so boundary jitter does not machine-gun, and an urgent triple-pulse
+    # alert when the target drops out entirely (coverage edge).
+    if [ -n "$TKIND" ]; then
+        if [ "$S_CYC_N" -gt 0 ]; then
+            LOST_STREAK=0
+            if [ "$LOST_FLAG" = 1 ]; then
+                LOST_FLAG=0
+                CUR_BAND=-1; PEND_BAND=-1; PEND_N=0
+                notify_reacquired "$S_CYC_BEST"
+            fi
+            RAW_BAND=$(apsw_band_for "$S_CYC_BEST" $APSW_BANDS)
+            [ "$RAW_BAND" -lt "$BEST_BAND" ] && BEST_BAND=$RAW_BAND
+            if [ "$CUR_BAND" -lt 0 ]; then
+                CUR_BAND=$RAW_BAND
+                notify_band "$RAW_BAND" "$S_CYC_BEST"
+            elif [ "$RAW_BAND" != "$CUR_BAND" ]; then
+                if [ "$RAW_BAND" = "$PEND_BAND" ]; then
+                    PEND_N=$((PEND_N + 1))
+                else
+                    PEND_BAND=$RAW_BAND; PEND_N=1
+                fi
+                if [ "$PEND_N" -ge "$APSW_BAND_CONFIRM" ]; then
+                    CUR_BAND=$RAW_BAND
+                    notify_band "$RAW_BAND" "$S_CYC_BEST"
+                    PEND_BAND=-1; PEND_N=0
+                fi
+            else
+                PEND_BAND=-1; PEND_N=0
+            fi
+        else
+            LOST_STREAK=$((LOST_STREAK + 1))
+            if [ "$LOST_STREAK" -ge "$APSW_LOST_CYCLES" ] && [ "$LOST_FLAG" = 0 ]; then
+                LOST_FLAG=1
+                notify_lost
+            fi
+        fi
+    fi
+
     # Sufficiency notification: ringtone + vibration, then ask.  Continuing
     # re-arms the alert at doubled thresholds.
     if [ "$S_FLAG" = "ENOUGH" ] && [ "$S_SAMPLES" -ge "$NEXT_ALERT" ]; then
@@ -433,6 +542,7 @@ LOG "Session: $SESS_DIR"
 LOG "rows=$ROWS_TOTAL cycles=$CYCLE nofix=$HELD duration=${DUR}s"
 if [ "$S_SAMPLES" -gt 0 ]; then
     LOG "target: ${S_SAMPLES} samples, ${S_CELLS} spots, best ${S_BEST} avg ${S_AVG} dBm"
+    [ "$BEST_BAND" -lt 9 ] && LOG "closest approach: $(band_name "$BEST_BAND") zone"
 fi
 if [ "$S_SAMPLES" -ge "$ORIG_MIN_SAMP" ]; then
     LOG green "Coverage is heatmap-ready. Pull the loot and render:"

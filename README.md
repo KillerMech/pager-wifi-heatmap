@@ -16,9 +16,11 @@ surveys, wardriving). Passive reception of publicly broadcast beacons only.
   (plus classic WigleWifi-1.6 fallback), filters, AP summaries, interactive
   HTML map, static PNG map, CLI, test suite.
 - **Phase 2 (`ap-survey` payload): built, awaiting on-device verification.**
-  Targeted AP/SSID survey with live RSSI readout and a ringtone/vibration
-  alert when enough data has been collected for a good heatmap; writes
-  Pager-dialect CSV loot. See [payload/ap-survey/README.md](payload/ap-survey/README.md)
+  Targeted AP/SSID survey with live RSSI readout, per-color-band ringtone/
+  vibration feedback plus signal-loss alerts for walking surveys, and a
+  ringtone/vibration/dialog alert when enough data has been collected for a
+  good heatmap; writes Pager-dialect CSV loot. See
+  [payload/ap-survey/README.md](payload/ap-survey/README.md)
   for install, usage, and the on-device test checklist.
 - **Phase 3 (polish): planned.**
 

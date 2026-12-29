@@ -22,10 +22,30 @@ as Pager-dialect CSV loot that the `heatmap` CLI renders with zero conversion.
 4. **Survey** — each cycle scans every WiFi interface, logs the target's
    signal to the payload log (`tgt -42dBm | s 23/40 spots 5/8 | best -30
    avg -55 | +2`), and appends gated rows to the session CSV.
-5. **Notification** — when samples and spots thresholds are met: ascending
-   ringtone with vibration, a green log line, and a yes/no dialog.  Saying
-   "keep surveying" re-arms the alert at doubled thresholds.
-6. **Stop** — press **B** any time, answer the alert dialog, or let an
+5. **Signal-band feedback** (targeted surveys) — a distinct ringtone +
+   vibration and a colored log line for each map-color band, so you can
+   survey by ear/feel (walk N/S/E/W from the AP and listen):
+
+   | Band | RSSI (default) | Alert | Log color |
+   |---|---|---|---|
+   | RED | ≥ -50 dBm | high fast arpeggio | red |
+   | ORANGE | -50 … -60 | high descending | red |
+   | YELLOW | -60 … -67 | mid ascending | yellow |
+   | GREEN | -67 … -74 | two mid notes up | green |
+   | BLUE | -74 … -81 | two low notes down | blue |
+   | LIGHT-BLUE | -81 … -90 | single low note | blue |
+   | **SIGNAL LOST** | target not heard 3 cycles | **urgent low triple pulse** | red `!!` |
+   | reacquired | heard again | two-note up chirp | green |
+
+   A band change must persist for 2 consecutive cycles before alerting
+   (debounce against boundary jitter); the summary reports your closest
+   approach band.  `APSW_BANDS`, `APSW_LOST_CYCLES`, `APSW_BAND_CONFIRM`
+   tune this in `ap-survey.conf`.
+6. **Notification** — when samples and spots thresholds are met: ascending
+   ringtone with vibration, a green log line, and a yes/no dialog (the
+   visual confirmation).  Saying "keep surveying" re-arms the alert at
+   doubled thresholds.
+7. **Stop** — press **B** any time, answer the alert dialog, or let an
    optional time box (10–60 min) end it.  A summary with the session path
    and a coverage verdict is logged.
 
@@ -50,7 +70,8 @@ anything missing at startup.
 Optional config: drop an `ap-survey.conf` (shell KEY=VALUE) next to
 `payload.sh` to override tunables: `APSW_TTL_S` (120), `APSW_MOVE_MIN_M` (8),
 `APSW_RSSI_STEP` (6), `APSW_CELL_M` (20), `APSW_STALE_FIX_S` (90),
-`APSW_FIX_WAIT_S` (300), `APSW_CYCLE_GAP` (1).
+`APSW_FIX_WAIT_S` (300), `APSW_CYCLE_GAP` (1), `APSW_BANDS` (-50 -60 -67
+-74 -81 -90), `APSW_LOST_CYCLES` (3), `APSW_BAND_CONFIRM` (2).
 
 ## Field notes
 
@@ -87,7 +108,15 @@ stubbed DuckyScript commands).  These need a real Pager to confirm:
 5. **Notification**: set thresholds to Quick, walk until the alert fires —
    confirm ringtone + vibration + dialog, and that "keep surveying" doubles
    the thresholds.
-6. **Loot**: session CSV renders with `heatmap render` and per-AP views look
+6. **Band feedback**: with a target selected, walk toward/away from it —
+   confirm each band change plays its distinct tone (debounced over 2
+   cycles) and logs the colored line; walk out of range and confirm the
+   urgent triple-pulse loss alert, then walk back in for the reacquired
+   chirp.
+7. **Loot**: session CSV renders with `heatmap render` and per-AP views look
    right; `meta.json` is valid JSON.
-7. `LOG green/yellow/red` color names exist in the current theme (worst
-   case: adjust the color names in `payload.sh`).
+8. `LOG` color names (red/yellow/green/blue) exist in the current theme
+   (worst case: adjust `band_color`/LOG colors in `payload.sh`).  The
+   undocumented `LED` command is deliberately not used — if its syntax can
+   be discovered on-device, a color-matched LED would be a nice glance-down
+   visual for walking surveys.
