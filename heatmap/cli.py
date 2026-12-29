@@ -1,4 +1,4 @@
-"""Command-line interface: ``heatmap inspect|render|merge|serve``.
+"""Command-line interface: ``heatmap inspect|render|ble|merge|serve``.
 
 Examples
 --------
@@ -13,6 +13,10 @@ Render an interactive HTML map plus a PNG::
 Render only one network's coverage::
 
     heatmap render loot/wigle/*.csv -o out/ --ssid-regex 'StMary' --mode ap
+
+Analyze Bluetooth LE detections (NetRider ``wigle-bt-*.csv`` sidecars)::
+
+    heatmap ble loot/wigle/wigle-bt-*.csv -o out/ble
 
 Serve a rendered map with a local tile proxy (browsers then fetch tiles
 from localhost, sidestepping tile-server blocks)::
@@ -220,6 +224,82 @@ def _render_stats(df: pd.DataFrame, metas: list[dict], args) -> str:
 
 
 # ---------------------------------------------------------------------------
+# ble
+# ---------------------------------------------------------------------------
+
+def cmd_ble(args) -> int:
+    from .ble import (analyze_devices, devices_to_csv, load_vendor_db,
+                      oui_cache_path, render_ble_html)
+
+    df, metas = load_observations(args.paths, include_ble=True)
+    if df.empty:
+        print("error: no input files matched", file=sys.stderr)
+        return 2
+    ble = df[df["net"] == "BLE"]
+    if ble.empty:
+        print("error: no Bluetooth (BLE/BT) observations with a GPS fix "
+              "were parsed from the input", file=sys.stderr)
+        return 2
+
+    vendors: dict = {}
+    vendor_note = ""
+    if not args.no_vendors:
+        vendors = load_vendor_db(refresh=args.refresh_vendors)
+        if vendors:
+            vendor_note = (f"OUI vendors from the IEEE registry "
+                           f"({len(vendors):,} OUIs, cache: {oui_cache_path()}).")
+        else:
+            vendor_note = ("Vendor lookup unavailable (offline or registry "
+                           "download failed) - rerun with network access, or "
+                           "use --no-vendors to skip.")
+
+    devices = analyze_devices(ble, vendors=vendors)
+    if args.min_obs > 1:
+        devices = devices[devices["n_obs"] >= args.min_obs].reset_index(drop=True)
+        ble = ble[ble["bssid"].isin(set(devices["mac"]))]
+    if devices.empty:
+        print(f"error: no device reached {args.min_obs} observations",
+              file=sys.stderr)
+        return 2
+
+    # Terminal summary.
+    n_named = int((devices["names"] != "").sum())
+    n_local = int(devices["local"].sum())
+    t0, t1 = int(ble["ts"].min()), int(ble["ts"].max())
+    print(f"BLE analysis: {len(devices):,} devices · {len(ble):,} observations "
+          f"· {n_named} named · {n_local:,} randomized addresses "
+          f"({100 * n_local / len(devices):.0f}%)")
+    print(f"Time span: {_fmt_ts(t0)} → {_fmt_ts(t1)} UTC "
+          f"({_fmt_span(t1 - t0)})")
+    if vendor_note:
+        print(f"Vendors: {vendor_note}")
+    top = devices.head(args.top)
+    print(f"\nTop {len(top)} devices by observation count:")
+    for row in top.itertuples(index=False):
+        name = row.names or "(no advertised name)"
+        if len(name) > 34:
+            name = name[:31] + "..."
+        vend = f"  [{row.vendor[:24]}]" if row.vendor else ""
+        kind = "rand" if row.local else "pub "
+        print(f"  {row.mac}  {kind}  {row.btype:<2}  {name:<36} {row.n_obs:>4} obs  "
+              f"best {row.best_rssi:>4} dBm  {row.cells:>2} cells{vend}")
+
+    if args.out:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        command = "heatmap " + " ".join(sys.argv[1:])
+        csv_path = out / "ble-devices.csv"
+        csv_path.write_text(devices_to_csv(devices), encoding="utf-8")
+        print(f"\nwrote {csv_path}")
+        html_path = out / "ble-report.html"
+        render_ble_html(devices, ble, html_path, title=args.title,
+                        command=command, vendor_note=vendor_note)
+        print(f"wrote {html_path} ({html_path.stat().st_size / 1024:.0f} KiB)")
+        print("view with: heatmap serve " + str(out))
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # merge
 # ---------------------------------------------------------------------------
 
@@ -306,8 +386,9 @@ def cmd_serve(args) -> int:
     from .serve import serve_forever
 
     d = Path(args.dir)
-    if not (d / "map.html").exists():
-        print(f"error: {d}/map.html not found — render the map first", file=sys.stderr)
+    if not ((d / "map.html").exists() or (d / "ble-report.html").exists()):
+        print(f"error: {d}/map.html (or ble-report.html) not found — "
+              f"render the report first", file=sys.stderr)
         return 2
     return serve_forever(d, args.port)
 
@@ -366,6 +447,22 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--png-only", action="store_true")
     pr.set_defaults(func=cmd_render)
 
+    # ble
+    pb = sub.add_parser("ble", help="analyze Bluetooth LE/BT detections")
+    pb.add_argument("paths", nargs="+", help="CSV files, directories, or globs")
+    pb.add_argument("-o", "--out", default=None,
+                    help="output directory (writes ble-report.html + ble-devices.csv)")
+    pb.add_argument("--title", default="BLE device survey", help="report title")
+    pb.add_argument("--min-obs", type=int, default=1,
+                    help="only include devices seen at least N times (default: 1)")
+    pb.add_argument("--top", type=int, default=20,
+                    help="rows in the terminal table (default: 20)")
+    pb.add_argument("--no-vendors", action="store_true",
+                    help="skip IEEE OUI vendor lookup (offline)")
+    pb.add_argument("--refresh-vendors", action="store_true",
+                    help="re-download the IEEE OUI registry even if cached")
+    pb.set_defaults(func=cmd_ble)
+
     # merge
     pm = sub.add_parser("merge", help="concatenate NetRider CSVs into one file")
     pm.add_argument("paths", nargs="+", help="CSV files, directories, or globs")
@@ -377,7 +474,7 @@ def build_parser() -> argparse.ArgumentParser:
         "serve",
         help="serve a render dir over HTTP with a local basemap-tile proxy",
     )
-    ps.add_argument("dir", help="render output directory (contains map.html)")
+    ps.add_argument("dir", help="render output directory (map.html or ble-report.html)")
     ps.add_argument("--port", type=int, default=8080, help="port (default: 8080)")
     ps.set_defaults(func=cmd_serve)
 
