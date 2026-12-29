@@ -50,6 +50,22 @@ def test_render_png_empty_raises(tmp_path, df):
         render_png(df.iloc[0:0], tmp_path / "nope.png", basemap=False)
 
 
+def test_render_png_wide_extent_coarsens_cells(tmp_path, df):
+    """A planet-scale bbox must not allocate a gigantic heat raster."""
+    import pandas as pd
+
+    # Copy the session ~30 deg away in both axes -> ~30 deg x ~30 deg bbox.
+    wide = pd.concat(
+        [df, df.assign(lat=df["lat"] + 30.0, lon=df["lon"] + 30.0)],
+        ignore_index=True,
+    )
+    out = tmp_path / "map-wide.png"
+    stats = render_png(wide, out, basemap=False, width=600, dpi=100)
+    assert out.exists()
+    # The guard must have coarsened cells far beyond the 4-25 m default.
+    assert stats["cell_m"] > 25.0
+
+
 # ---------------------------------------------------------------------------
 # HTML renderer
 # ---------------------------------------------------------------------------

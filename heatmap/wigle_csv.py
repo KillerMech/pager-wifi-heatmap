@@ -315,7 +315,8 @@ def _parse_netrider(text: str, src: str) -> tuple[list[dict], dict]:
             meta["rows_ble"] += 1
         lat = _f(row.get("lat"))
         lon = _f(row.get("lon"))
-        if math.isnan(lat) or math.isnan(lon):
+        if math.isnan(lat) or math.isnan(lon) or (lat == 0.0 and lon == 0.0):
+            # NaN or (0, 0) = no GPS fix yet ("Null Island").
             meta["rows_nofix"] += 1
             continue
         freq = _f(row.get("freq"))
@@ -416,7 +417,8 @@ def _parse_classic(text: str, src: str) -> tuple[list[dict], dict]:
             auth = (fields.get("flags") or fields.get("cap") or "").strip()
             lat = _f(fields.get("lat"))
             lon = _f(fields.get("lon"))
-            if math.isnan(lat) or math.isnan(lon):
+            if math.isnan(lat) or math.isnan(lon) or (lat == 0.0 and lon == 0.0):
+                # NaN or (0, 0) = no GPS fix yet ("Null Island").
                 meta["rows_nofix"] += 1
                 continue
             freq = _f(fields.get("frequency"))

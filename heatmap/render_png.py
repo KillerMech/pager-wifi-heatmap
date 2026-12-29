@@ -51,7 +51,8 @@ def render_png(
     ----------
     cell_m:
         Heat-grid cell size in meters. Default: auto (~span/120, clamped
-        4-25 m) so sparse and dense surveys both look reasonable.
+        4-25 m, but never smaller than ~4 image pixels) so sparse and dense
+        surveys, street-level and city-wide extents, all look reasonable.
     mode:
         ``"rssi"`` (mean signal per cell) or ``"density"`` (unique APs per cell).
     basemap:
@@ -101,6 +102,18 @@ def render_png(
     # ---- heat raster ------------------------------------------------------
     if cell_m is None:
         cell_m = float(np.clip(max(lon_span, lat_span) * 111320.0 / 120.0, 4.0, 25.0))
+        # Keep heat readable at the chosen zoom: on wide extents the 4-25 m
+        # cells shrink to sub-pixel, so grow them to ~4 px on the image.
+        cell_m = max(cell_m, max(lon_span, lat_span) * 111_320.0 / width * 4.0)
+    # Memory guard: coarsen cells until the heat grid is bounded, so a stray
+    # far-away fix (planetary bbox) can't allocate a gigantic raster.
+    max_cells = 25_000_000  # ~5000 x 5000
+    while True:
+        n_rows = math.ceil(lat_span * 110_574.0 / cell_m)
+        n_cols = math.ceil(lon_span * 111_320.0 * math.cos(math.radians(lat0)) / cell_m)
+        if n_rows * n_cols <= max_cells or cell_m >= 10_000.0:
+            break
+        cell_m *= 2.0
     cells, grid_meta = cell_grid(df, cell_m=cell_m, bbox=bbox, mode=mode)
     raster = dense_raster(cells, grid_meta, sigma_cells=2.5)
     finite = raster[np.isfinite(raster)]

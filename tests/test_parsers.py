@@ -201,6 +201,23 @@ def test_nofix_fixture():
     assert df.iloc[0]["ssid"] == "Good"
 
 
+def test_null_island_rows_dropped(tmp_path):
+    """(0, 0) coordinates mean 'no GPS fix yet' and must be skipped."""
+    csv = tmp_path / "nullisland.csv"
+    csv.write_text(
+        "WigleWifi-1.6,appRelease=2.1.0,model=pineapplepager\n"
+        "MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,"
+        "CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,RCOIs,MfgrId,Type\n"
+        'AA:BB:CC:DD:EE:FF,"Good",[OPEN],2026-12-27 21:21:50,1,2412,-60,38.638,-77.299,77,10,,,WIFI\n'
+        '11:22:33:44:55:66,"NullIsland",[OPEN],2026-12-27 21:21:51,1,2412,-60,0.0,0.0,0,0,,,WIFI\n',
+        encoding="utf-8",
+    )
+    df, meta = parse_file(csv)
+    assert meta["rows_nofix"] == 1
+    assert len(df) == 1
+    assert df.iloc[0]["ssid"] == "Good"
+
+
 # ---------------------------------------------------------------------------
 # Classic WigleWifi-1.6 dialect
 # ---------------------------------------------------------------------------
