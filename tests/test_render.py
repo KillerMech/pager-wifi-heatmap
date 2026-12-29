@@ -50,6 +50,27 @@ def test_render_png_empty_raises(tmp_path, df):
         render_png(df.iloc[0:0], tmp_path / "nope.png", basemap=False)
 
 
+def test_track_segments_split_on_jumps():
+    """Tracks split at impossible jumps and at source-file boundaries."""
+    import pandas as pd
+
+    from heatmap.render_png import _track_segments
+
+    base_ts = 1_700_000_000
+    # Five fixes ~20 m apart, a ~500 m teleport, then three more fixes.
+    coords = [(0.0, 0.0), (0.00018, 0.0), (0.00036, 0.0), (0.00054, 0.0),
+              (0.00072, 0.0), (0.00522, 0.0), (0.00090, 0.0), (0.00108, 0.0),
+              (0.00126, 0.0)]
+    rows = [{"ts": base_ts + i, "lat": lat, "lon": lon, "src": "a.csv"}
+            for i, (lat, lon) in enumerate(coords)]
+    # A second source with two fixes close together stays its own segment.
+    rows += [{"ts": base_ts + 100, "lat": 0.02, "lon": 0.02, "src": "b.csv"},
+             {"ts": base_ts + 101, "lat": 0.0201, "lon": 0.02, "src": "b.csv"}]
+    segs = _track_segments(pd.DataFrame(rows))
+    lengths = sorted(len(s) for s in segs)
+    assert lengths == [2, 3, 5]
+
+
 def test_render_png_wide_extent_coarsens_cells(tmp_path, df):
     """A planet-scale bbox must not allocate a gigantic heat raster."""
     import pandas as pd
@@ -92,10 +113,10 @@ def test_render_html_payload(tmp_path, df):
     assert "94:FF:06:02:C1:63" in data["bssids"]
     assert "[WPA2-802.1X-CCMP128]" in data["auths"]
 
-    # Observation row layout: 13 fields, sane values.
+    # Observation row layout: 14 fields, sane values.
     row = data["obs"][0]
-    assert len(row) == 13
-    ts, bi, si, ai, rssi, ch, freq, lat, lon, alt, acc, band, enc = row
+    assert len(row) == 14
+    ts, bi, si, ai, rssi, ch, freq, lat, lon, alt, acc, band, enc, src = row
     assert data["bssids"][bi] == "4E:D7:4A:21:25:F9"
     assert data["ssids"][si] == ""
     assert rssi == -96
@@ -103,10 +124,11 @@ def test_render_html_payload(tmp_path, df):
     assert 38.0 < lat < 39.0 and -78.0 < lon < -77.0
     assert band == 1  # "5" GHz
     assert enc & 8  # wpa2 bit set (802.1X enterprise too)
+    assert src == 0  # single source file
 
     # UI scaffolding present.
     for needle in ("leaflet", "leaflet.heat", "Download PNG", "Unit Test Map",
-                   "Coverage intensity", "Mean signal"):
+                   "Signal strength", "AP density"):
         assert needle in html
 
 

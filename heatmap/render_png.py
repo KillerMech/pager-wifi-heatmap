@@ -12,16 +12,19 @@ import math
 from pathlib import Path
 
 import matplotlib
+import matplotlib.colors
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 from . import tiles  # noqa: E402
-from .model import cell_grid, dense_raster, data_bounds  # noqa: E402
+from .model import SIGNAL_STOPS, cell_grid, data_bounds, dense_raster  # noqa: E402
 
-#: RSSI colormap: weak (red) -> strong (green), the WiFi-survey convention.
-_RSSI_CMAP = "RdYlGn"
+#: Signal-strength ramp, shared with the HTML renderer: light blue (weak)
+#: through yellow/orange to red (strong).  Reddest = best signal.
+_RSSI_CMAP = matplotlib.colors.LinearSegmentedColormap.from_list(
+    "signal", SIGNAL_STOPS)
 _DENSITY_CMAP = "YlOrRd"
 _RSSI_VMAX, _RSSI_VMIN = -30.0, -95.0
 
@@ -170,17 +173,18 @@ def render_png(
     )
 
     if show_track and len(df) > 1:
-        track = df.sort_values("ts")
-        ax.plot(
-            track["lon"], track["lat"],
-            color="#111111", lw=2.6, alpha=0.55, zorder=4,
-            solid_capstyle="round",
-        )
-        ax.plot(
-            track["lon"], track["lat"],
-            color="#66aaff", lw=1.2, alpha=0.9, zorder=5,
-            solid_capstyle="round",
-        )
+        for seg in _track_segments(df):
+            lons, lats = zip(*seg)
+            ax.plot(
+                lons, lats,
+                color="#111111", lw=2.6, alpha=0.55, zorder=4,
+                solid_capstyle="round",
+            )
+            ax.plot(
+                lons, lats,
+                color="#66aaff", lw=1.2, alpha=0.9, zorder=5,
+                solid_capstyle="round",
+            )
 
     if show_points:
         pts = df if len(df) <= 20000 else df.iloc[:: max(1, len(df) // 20000)]
@@ -260,6 +264,38 @@ def _stroke(color: str):
     import matplotlib.patheffects as pe
 
     return [pe.withStroke(linewidth=2.5, foreground=color)]
+
+
+#: Consecutive fixes farther apart than this (meters) are GPS glitches or
+#: session teleports, not travel; tracks split there instead of drawing a
+#: straight line across the map.
+TRACK_JUMP_M = 100.0
+
+
+def _track_segments(df: pd.DataFrame) -> list[list[tuple[float, float]]]:
+    """Per-source GPS tracks split at impossible jumps.
+
+    Returns a list of ``[(lon, lat), ...]`` segments, one per contiguous
+    stretch within a single source file (sorted by timestamp).
+    """
+    segments: list[list[tuple[float, float]]] = []
+    for _, grp in df.groupby("src", sort=False):
+        grp = grp.sort_values("ts")
+        cur: list[tuple[float, float]] = []
+        prev = None
+        for lon, lat in zip(grp["lon"], grp["lat"]):
+            if prev is not None:
+                dm = (lat - prev[1]) * 110_574.0
+                dl = (lon - prev[0]) * 111_320.0 * math.cos(math.radians(lat))
+                if math.hypot(dm, dl) > TRACK_JUMP_M:
+                    if len(cur) > 1:
+                        segments.append(cur)
+                    cur = []
+            cur.append((float(lon), float(lat)))
+            prev = (lon, lat)
+        if len(cur) > 1:
+            segments.append(cur)
+    return segments
 
 
 def _fmt_scale(m: float) -> str:

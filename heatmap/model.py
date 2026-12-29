@@ -43,6 +43,10 @@ BANDS = ("2.4", "5", "6")
 M_PER_DEG_LAT = 110574.0
 M_PER_DEG_LON_EQ = 111320.0
 
+#: Signal-strength color ramp shared by both renderers: light blue (weak)
+#: through yellow/orange to red (strong).  Reddest = best signal.
+SIGNAL_STOPS = ["#cfe2f3", "#fed976", "#fd8d3c", "#e31a1c", "#800026"]
+
 
 def to_epoch(value) -> int | None:
     """Normalize a CLI/user time value to epoch seconds (UTC).

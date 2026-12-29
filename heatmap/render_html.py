@@ -18,10 +18,10 @@ from pathlib import Path
 import pandas as pd
 
 from . import __version__
-from .model import BANDS, ENC_BITS, ENC_LABELS, data_bounds
+from .model import BANDS, ENC_BITS, ENC_LABELS, SIGNAL_STOPS, data_bounds
 
 # Observation row layout (kept in sync with the JS below).
-_TS, _BSSID, _SSID, _AUTH, _RSSI, _CH, _FREQ, _LAT, _LON, _ALT, _ACC, _BAND, _ENC = range(13)
+_TS, _BSSID, _SSID, _AUTH, _RSSI, _CH, _FREQ, _LAT, _LON, _ALT, _ACC, _BAND, _ENC, _SRC = range(14)
 
 
 def build_payload(df: pd.DataFrame, metas: list[dict], title: str, command: str = "") -> dict:
@@ -37,6 +37,7 @@ def build_payload(df: pd.DataFrame, metas: list[dict], title: str, command: str 
         return table[key]
 
     band_idx = {b: i for i, b in enumerate(BANDS)}
+    src_idx = {m["src"]: i for i, m in enumerate(metas)}
     obs: list[list] = []
     enc_present: set[str] = set()
     bands_present: set[str] = set()
@@ -65,6 +66,7 @@ def build_payload(df: pd.DataFrame, metas: list[dict], title: str, command: str 
             None if pd.isna(row.acc) else round(float(row.acc), 1),
             band_idx.get(str(row.band), -1) if pd.notna(row.band) else -1,
             mask,
+            src_idx.get(row.src, -1),
         ])
 
     lon_min, lat_min, lon_max, lat_max = data_bounds(df, pad_m=0, pad_frac=0.0)
@@ -128,9 +130,13 @@ def render_html(
     data_json = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
     # Safe inside a <script> block.
     data_json = data_json.replace("</", "<\\/")
+    grad_json = json.dumps(
+        {str(i / (len(SIGNAL_STOPS) - 1)): c for i, c in enumerate(SIGNAL_STOPS)}
+    )
     html = (_TEMPLATE
             .replace("@@TITLE@@", _esc_html(title))
             .replace("@@DATA_JSON@@", data_json)
+            .replace("@@SIGNAL_GRAD@@", grad_json)
             .replace("@@VERSION@@", __version__))
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -253,8 +259,8 @@ _TEMPLATE = r"""<!doctype html>
 
   <section>
     <h2>Heat layer</h2>
-    <label><input type="radio" name="heatmode" value="density" checked> Coverage intensity (APs per cell)</label>
-    <label><input type="radio" name="heatmode" value="rssi"> Mean signal (RSSI per cell)</label>
+    <label><input type="radio" name="heatmode" value="rssi" checked> Signal strength (mean RSSI per cell)</label>
+    <label><input type="radio" name="heatmode" value="density"> AP density (unique APs per cell)</label>
     <div class="row" style="margin-top:4px">
       <label><input id="showHeat" type="checkbox" checked> heat</label>
       <label><input id="showTrack" type="checkbox" checked> track</label>
@@ -302,7 +308,7 @@ const DATA = @@DATA_JSON@@;
 const M = DATA.meta;
 const O = DATA.obs;
 // Observation row indices (must match build_payload in render_html.py)
-const TS=0, BSSID=1, SSID=2, AUTH=3, RSSI=4, CH=5, FREQ=6, LAT=7, LON=8, ALT=9, ACC=10, BAND=11, ENC=12;
+const TS=0, BSSID=1, SSID=2, AUTH=3, RSSI=4, CH=5, FREQ=6, LAT=7, LON=8, ALT=9, ACC=10, BAND=11, ENC=12, SRC=13;
 const BANDS = ["2.4", "5", "6"];
 const ENC_BITS = {open:1, wep:2, wpa:4, wpa2:8, wpa3:16, enterprise:32, owe:64, unknown:128, ble:256};
 const ENC_LABELS = {open:"Open", wep:"WEP", wpa:"WPA", wpa2:"WPA2", wpa3:"WPA3",
@@ -320,17 +326,28 @@ const BASEMAPS = {
   "none":       {remote: null, local: null, attr: ''}
 };
 const M_PER_DEG_LAT = 110574.0, M_PER_DEG_LON_EQ = 111320.0;
+// Signal-strength ramp (shared with the PNG renderer): light blue weak -> red strong.
+const SIGNAL_GRAD = @@SIGNAL_GRAD@@;
+// Consecutive fixes farther apart than this (m) are GPS glitches or session
+// teleports, not travel; the track splits there instead of drawing straight
+// lines across the map.
+const TRACK_JUMP_M = 100;
+function distM(a, b) {
+  const dm = (b[0] - a[0]) * M_PER_DEG_LAT;
+  const dl = (b[1] - a[1]) * M_PER_DEG_LON_EQ * Math.cos(M.lat_c * Math.PI / 180);
+  return Math.hypot(dm, dl);
+}
 
 const state = {
   q: "", bands: {"2.4": true, "5": true, "6": true},
   encSel: null,            // Set of bits, or null = all
   t0: M.t_min, t1: M.t_max,
   rssiMin: -100, rssiMax: -25,
-  heatMode: "density", showHeat: true, showTrack: true, showPoints: false,
+  heatMode: "rssi", showHeat: true, showTrack: true, showPoints: false,
   selBssid: null
 };
 
-let map, baseLayer, heatLayer = null, trackLine = null, pointsLayer = null;
+let map, baseLayer, heatLayer = null, trackGroup = null, pointsLayer = null;
 let canvasRenderer = null;  // created in initMap (after the Leaflet load check)
 
 function $(id) { return document.getElementById(id); }
@@ -404,7 +421,19 @@ function aggregateByAp(rows) {
 
 function heatPoints(rows) {
   if (state.heatMode === "rssi") {
-    return rows.map(r => [r[LAT], r[LON], Math.max(0.05, Math.min(1, (r[RSSI] + 95) / 65))]);
+    // Mean RSSI per ~12 m cell -> one weighted point per cell, so the color
+    // encodes the *mean* signal observed there, not the observation count.
+    const dlat = 12 / M_PER_DEG_LAT;
+    const dlon = 12 / (M_PER_DEG_LON_EQ * Math.cos(M.lat_c * Math.PI / 180));
+    const cells = new Map();
+    for (const r of rows) {
+      const k = Math.round(r[LAT] / dlat) + ":" + Math.round(r[LON] / dlon);
+      let c = cells.get(k);
+      if (!c) { c = {lat: r[LAT], lon: r[LON], n: 0, sum: 0}; cells.set(k, c); }
+      c.n++; c.sum += r[RSSI];
+    }
+    return [...cells.values()].map(c =>
+      [c.lat, c.lon, Math.max(0.05, Math.min(1, (c.sum / c.n + 95) / 65))]);
   }
   // Density mode: aggregate to ~10 m cells, intensity = unique APs / max.
   const dlat = 10 / M_PER_DEG_LAT;
@@ -442,25 +471,47 @@ function updateLayers() {
     let pts, opts;
     if (state.heatMode === "rssi") {
       pts = heatPoints(rows);
-      opts = {radius: 16, blur: 13, minOpacity: 0.25, max: 1.0, maxZoom: 15};
+      opts = {radius: 18, blur: 14, minOpacity: 0.25, max: 1.0, maxZoom: 15,
+              gradient: SIGNAL_GRAD};
     } else {
       const res = heatPoints(rows);
       pts = res.pts;
-      opts = {radius: 26, blur: 22, minOpacity: 0.12, max: 1.0, maxZoom: 16};
+      opts = {radius: 26, blur: 22, minOpacity: 0.12, max: 1.0, maxZoom: 16,
+              gradient: SIGNAL_GRAD};
     }
     heatLayer = L.heatLayer(pts, opts).addTo(map);
   }
 
-  // Track
-  if (trackLine) { map.removeLayer(trackLine); trackLine = null; }
+  // Track: one polyline per source file, split at impossible GPS jumps.
+  if (trackGroup) { map.removeLayer(trackGroup); trackGroup = null; }
   if (state.showTrack && rows.length > 1) {
-    const sorted = rows.slice().sort((a, b) => a[TS] - b[TS]);
-    let ll = sorted.map(r => [r[LAT], r[LON]]);
-    if (ll.length > 4000) {
-      const step = Math.ceil(ll.length / 4000);
-      ll = ll.filter((_, i) => i % step === 0);
+    const bySrc = new Map();
+    for (const r of rows) {
+      if (!bySrc.has(r[SRC])) bySrc.set(r[SRC], []);
+      bySrc.get(r[SRC]).push(r);
     }
-    trackLine = L.polyline(ll, {color: "#1155cc", weight: 2, opacity: 0.55}).addTo(map);
+    const segs = [];
+    for (const list of bySrc.values()) {
+      list.sort((a, b) => a[TS] - b[TS]);
+      let cur = [], prev = null;
+      for (const r of list) {
+        const p = [r[LAT], r[LON]];
+        if (prev && distM(prev, p) > TRACK_JUMP_M) {
+          if (cur.length > 1) segs.push(cur);
+          cur = [];
+        }
+        cur.push(p);
+        prev = p;
+      }
+      if (cur.length > 1) segs.push(cur);
+    }
+    trackGroup = L.layerGroup(segs.map(ll => {
+      if (ll.length > 4000) {
+        const step = Math.ceil(ll.length / 4000);
+        ll = ll.filter((_, i) => i % step === 0);
+      }
+      return L.polyline(ll, {color: "#1155cc", weight: 2, opacity: 0.55});
+    })).addTo(map);
   }
 
   // Observation points
