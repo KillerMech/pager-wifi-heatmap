@@ -740,14 +740,19 @@ function updateLayers() {
     pointsLayer.addTo(map);
   }
 
-  renderApList(aps);
+  renderApList(rows);
 }
 
-function renderApList(aps) {
+function renderApList(rows) {
+  // The list shows only APs with at least one observation inside the current
+  // viewport, so it always mirrors what the map can actually act on.
+  const b = map.getBounds();
+  const aps = aggregateByAp(rows.filter(r => b.contains([r[LAT], r[LON]])));
   const el = $("ap-list");
-  const top = aps.slice(0, 100);
-  $("ap-count").textContent = aps.length ? `(${aps.length}${aps.length > 100 ? ", top 100" : ""})` : "";
-  if (!top.length) { el.innerHTML = '<div class="ap muted">No APs match the current filters.</div>'; return; }
+  const top = aps.slice(0, 200);
+  $("ap-count").textContent = aps.length
+    ? `(${aps.length} in view${aps.length > 200 ? ", top 200" : ""})` : "(0 in view)";
+  if (!top.length) { el.innerHTML = '<div class="ap muted">No APs in view match the current filters.</div>'; return; }
   el.innerHTML = top.map(e => {
     const name = e.ssid ? esc(e.ssid) : '<span class="muted">(hidden)</span>';
     const bands = [...e.bands].map(b => `<span class="chip">${b} GHz</span>`).join(" ");
@@ -841,7 +846,9 @@ function initMap() {
   $("fit").onclick = fitAll;
   $("basemap").onchange = e => setBasemap(e.target.value);
   map.on("moveend zoomend resize", () => {
-    if (state.showHeat) drawField(filtered());
+    const rows = filtered();
+    if (state.showHeat) drawField(rows);
+    renderApList(rows);  // list follows the viewport
   });
   $("png-link").addEventListener("click", () => {}); // plain relative link
 
