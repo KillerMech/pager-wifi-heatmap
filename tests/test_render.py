@@ -127,7 +127,7 @@ def test_render_html_payload(tmp_path, df):
     assert src == 0  # single source file
 
     # UI scaffolding present.
-    for needle in ("leaflet", "leaflet.heat", "Download PNG", "Unit Test Map",
+    for needle in ("leaflet", "drawField", "Download PNG", "Unit Test Map",
                    "Signal strength", "AP density"):
         assert needle in html
 

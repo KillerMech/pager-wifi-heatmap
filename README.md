@@ -115,8 +115,8 @@ MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,CurrentLongit
   fixes, and stand still (dwell) for clean per-spot samples.
 - OSM tiles require attribution (included) and a modest request rate; tiles
   are cached under `~/.cache/pager-wifi-heatmap/tiles/`.
-- The HTML loads Leaflet + heat plugin + map tiles from the network; the
-  survey data itself is fully embedded in the file.
+- The HTML loads Leaflet + map tiles from the network (the heat field itself is
+  rendered locally); the survey data is fully embedded in the file.
 - **Tile servers and browsers:** OpenStreetMap's tile servers block requests
   that don't follow their usage policy (VPN/proxy exit IPs, bursts), and
   CARTO's anonymous raster tiles have been replaced by an "API KEY REQUIRED"
@@ -137,7 +137,7 @@ heatmap/            the Python package (parser, model, renderers, CLI)
   model.py          filters, AP summaries, cell-grid aggregation
   tiles.py          OSM tile fetching + Web Mercator projection
   render_png.py     static PNG heatmaps (matplotlib + tiles)
-  render_html.py    interactive HTML maps (Leaflet + leaflet.heat)
+  render_html.py    interactive HTML maps (Leaflet + smoothed signal field)
   serve.py          local HTTP server + tile proxy (`heatmap serve`)
   cli.py            `heatmap inspect|render|merge|serve`
 tools/pull-loot.sh  scp loot off the Pager

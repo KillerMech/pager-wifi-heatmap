@@ -1,9 +1,10 @@
-"""Interactive HTML heatmap rendering (Leaflet + leaflet.heat).
+"""Interactive HTML heatmap rendering (Leaflet + smoothed signal field).
 
 Produces a single self-contained HTML file: all survey data is embedded as a
 compact JSON payload (dictionary-encoded SSIDs/BSSIDs/AuthModes, per-observation
-rows), Leaflet and the heat plugin load from CDN (same network requirement as
-the map tiles themselves), and filters run client-side for instant feedback.
+rows), Leaflet loads from CDN (same network requirement as the map tiles
+themselves), the smoothed signal field is rendered locally, and filters run
+client-side for instant feedback.
 
 The companion ``map.png`` produced by :mod:`heatmap.render_png` is linked from
 the sidebar's download button (relative path).
@@ -158,7 +159,6 @@ _TEMPLATE = r"""<!doctype html>
 <title>@@TITLE@@</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
 <style>
   :root { --sb-w: 330px; --accent: #1a7f37; --border: #d8dde3; --muted: #667; }
   * { box-sizing: border-box; }
@@ -347,7 +347,7 @@ const state = {
   selBssid: null
 };
 
-let map, baseLayer, heatLayer = null, trackGroup = null, pointsLayer = null;
+let map, baseLayer, trackGroup = null, pointsLayer = null;
 let canvasRenderer = null;  // created in initMap (after the Leaflet load check)
 
 function $(id) { return document.getElementById(id); }
@@ -419,40 +419,143 @@ function aggregateByAp(rows) {
   return [...m.values()].sort((a, b) => b.n - a.n);
 }
 
-function heatPoints(rows) {
-  if (state.heatMode === "rssi") {
-    // Mean RSSI per ~12 m cell -> one weighted point per cell, so the color
-    // encodes the *mean* signal observed there, not the observation count.
-    const dlat = 12 / M_PER_DEG_LAT;
-    const dlon = 12 / (M_PER_DEG_LON_EQ * Math.cos(M.lat_c * Math.PI / 180));
-    const cells = new Map();
-    for (const r of rows) {
-      const k = Math.round(r[LAT] / dlat) + ":" + Math.round(r[LON] / dlon);
-      let c = cells.get(k);
-      if (!c) { c = {lat: r[LAT], lon: r[LON], n: 0, sum: 0}; cells.set(k, c); }
-      c.n++; c.sum += r[RSSI];
+// ---------------------------------------------------------------------------
+// Smoothed signal field: splat observations onto a half-res pixel grid, blur
+// the weighted sums (3 box passes ~= Gaussian), then color every cell by the
+// kernel-weighted MEAN signal, with alpha = sampling confidence.  Sparse
+// points blend into continuous blobs the way RF planning tools render, instead
+// of drawing per-point specks; areas with no observations fade out.
+// ---------------------------------------------------------------------------
+const SIG_STOPS = Object.keys(SIGNAL_GRAD)
+  .sort((a, b) => parseFloat(a) - parseFloat(b));
+const SIG_RGB = SIG_STOPS.map(k => {
+  const h = SIGNAL_GRAD[k];
+  return {p: parseFloat(k),
+          rgb: [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16),
+                parseInt(h.slice(5, 7), 16)]};
+});
+
+function rampRgb(t) {
+  t = Math.max(0, Math.min(1, t));
+  let i = 0;
+  while (i < SIG_RGB.length - 2 && t > SIG_RGB[i + 1].p) i++;
+  const a = SIG_RGB[i], b = SIG_RGB[i + 1];
+  const f = (t - a.p) / Math.max(1e-9, b.p - a.p);
+  return [a.rgb[0] + (b.rgb[0] - a.rgb[0]) * f,
+          a.rgb[1] + (b.rgb[1] - a.rgb[1]) * f,
+          a.rgb[2] + (b.rgb[2] - a.rgb[2]) * f];
+}
+
+let fieldPane = null, fieldCanvas = null;
+
+function ensureFieldPane() {
+  if (fieldPane) return;
+  fieldPane = map.createPane("field");
+  fieldPane.style.zIndex = 350;  // above tiles, below tracks/markers (400)
+  fieldPane.style.pointerEvents = "none";
+  fieldCanvas = document.createElement("canvas");
+  fieldCanvas.style.position = "absolute";
+  fieldCanvas.style.top = "0";
+  fieldCanvas.style.left = "0";
+  fieldPane.appendChild(fieldCanvas);
+}
+
+function clearField() {
+  if (fieldCanvas) { fieldCanvas.width = 0; fieldCanvas.height = 0; }
+}
+
+// One separable box-blur pass (edge-clamped); three passes ~= a Gaussian.
+function blur1d(a, w, h, r, horiz) {
+  const tmp = new Float32Array(a.length);
+  const win = 2 * r + 1;
+  const nOuter = horiz ? h : w;
+  const nInner = horiz ? w : h;
+  for (let o = 0; o < nOuter; o++) {
+    let sum = 0;
+    for (let i = -r; i <= r; i++) {
+      const ii = i < 0 ? 0 : (i >= nInner ? nInner - 1 : i);
+      sum += a[horiz ? o * w + ii : ii * w + o];
     }
-    return [...cells.values()].map(c =>
-      [c.lat, c.lon, Math.max(0.05, Math.min(1, (c.sum / c.n + 95) / 65))]);
+    for (let i = 0; i < nInner; i++) {
+      tmp[horiz ? o * w + i : i * w + o] = sum / win;
+      const iAdd = i + r + 1 >= nInner ? nInner - 1 : i + r + 1;
+      const iSub = i - r < 0 ? 0 : i - r;
+      sum += a[horiz ? o * w + iAdd : iAdd * w + o];
+      sum -= a[horiz ? o * w + iSub : iSub * w + o];
+    }
   }
-  // Density mode: aggregate to ~10 m cells, intensity = unique APs / max.
-  const dlat = 10 / M_PER_DEG_LAT;
-  const dlon = 10 / (M_PER_DEG_LON_EQ * Math.cos(M.lat_c * Math.PI / 180));
-  const cells = new Map();
-  for (const r of rows) {
-    const k = Math.round(r[LAT] / dlat) + ":" + Math.round(r[LON] / dlon);
-    let c = cells.get(k);
-    if (!c) { c = {lat: r[LAT], lon: r[LON], aps: new Set()}; cells.set(k, c); }
-    c.aps.add(r[BSSID]);
+  a.set(tmp);
+}
+
+function splat(num, den, w, h, x, y, val) {
+  const x0 = Math.floor(x), y0 = Math.floor(y);
+  for (let dy = 0; dy <= 1; dy++) {
+    for (let dx = 0; dx <= 1; dx++) {
+      const xi = x0 + dx < 0 ? 0 : (x0 + dx >= w ? w - 1 : x0 + dx);
+      const yi = y0 + dy < 0 ? 0 : (y0 + dy >= h ? h - 1 : y0 + dy);
+      const ww = (dx ? x - x0 : 1 - (x - x0)) * (dy ? y - y0 : 1 - (y - y0));
+      const idx = yi * w + xi;
+      num[idx] += ww * val;
+      den[idx] += ww;
+    }
   }
-  let max = 1;
-  const pts = [];
-  for (const c of cells.values()) {
-    const n = c.aps.size;
-    if (n > max) max = n;
-    pts.push([c.lat, c.lon, n]);
+}
+
+function drawField(rows) {
+  ensureFieldPane();
+  const size = map.getSize();
+  // Half-resolution grid; the browser upscales it with smoothing.
+  const gw = Math.max(16, Math.min(960, Math.round(size.x / 2)));
+  const gh = Math.max(16, Math.min(960, Math.round(size.y / 2)));
+  const sx = size.x / gw, sy = size.y / gh;  // screen px per grid cell
+  // Meters per screen pixel at the view center -> smoothing radius in cells.
+  const c0 = map.containerPointToLatLng([size.x / 2, size.y / 2]);
+  const c1 = map.containerPointToLatLng([size.x / 2 + 60, size.y / 2]);
+  const mpp = Math.max(1e-6, map.distance(c0, c1) / 60);
+  const sigmaPx = Math.min(24, Math.max(3, 35 / mpp));  // ~35 m RF kernel
+  const r = Math.max(1, Math.min(16, Math.round(sigmaPx / sx)));
+  const sigmaEff = Math.sqrt(r * r + r);  // box^3 kernel ~= Gaussian sigma
+  const denRef = 1 / (2 * Math.PI * sigmaEff * sigmaEff);  // lone-observation peak
+
+  const num = new Float32Array(gw * gh);
+  const den = new Float32Array(gw * gh);
+  for (const row of rows) {
+    const p = map.latLngToContainerPoint([row[LAT], row[LON]]);
+    const x = p.x / sx, y = p.y / sy;
+    if (x < -0.5 || y < -0.5 || x > gw + 0.5 || y > gh + 0.5) continue;
+    const t = Math.max(0.05, Math.min(1, (row[RSSI] + 95) / 65));
+    splat(num, den, gw, gh, x, y, t);
   }
-  return {pts: pts.map(p => [p[0], p[1], p[2] / max]), max};
+  for (let pass = 0; pass < 3; pass++) {
+    blur1d(num, gw, gh, r, true);
+    blur1d(num, gw, gh, r, false);
+    blur1d(den, gw, gh, r, true);
+    blur1d(den, gw, gh, r, false);
+  }
+
+  if (fieldCanvas.width !== gw || fieldCanvas.height !== gh) {
+    fieldCanvas.width = gw;
+    fieldCanvas.height = gh;
+  }
+  fieldCanvas.style.width = size.x + "px";
+  fieldCanvas.style.height = size.y + "px";
+  const ctx = fieldCanvas.getContext("2d");
+  const img = ctx.createImageData(gw, gh);
+  const density = state.heatMode === "density";
+  for (let i = 0; i < gw * gh; i++) {
+    const d = den[i];
+    if (d <= 1e-4) continue;  // no observations nearby: stay transparent
+    const eff = d / denRef;  // effective observations covering this cell
+    const t = density ? Math.min(1, eff / 8) : num[i] / d;
+    const rgb = rampRgb(t);
+    const alpha = (eff / (eff + 1.2)) * 0.85;
+    const o = i * 4;
+    img.data[o] = rgb[0];
+    img.data[o + 1] = rgb[1];
+    img.data[o + 2] = rgb[2];
+    img.data[o + 3] = Math.round(alpha * 255);
+  }
+  ctx.putImageData(img, 0, 0);
 }
 
 function updateLayers() {
@@ -465,22 +568,9 @@ function updateLayers() {
     (rows.length ? `${fmtTime(rows.reduce((a, r) => Math.min(a, r[TS]), Infinity))} → ` +
                    `${fmtTime(rows.reduce((a, r) => Math.max(a, r[TS]), 0))} UTC` : "no data in range");
 
-  // Heat
-  if (heatLayer) { map.removeLayer(heatLayer); heatLayer = null; }
-  if (state.showHeat && rows.length) {
-    let pts, opts;
-    if (state.heatMode === "rssi") {
-      pts = heatPoints(rows);
-      opts = {radius: 18, blur: 14, minOpacity: 0.25, max: 1.0, maxZoom: 15,
-              gradient: SIGNAL_GRAD};
-    } else {
-      const res = heatPoints(rows);
-      pts = res.pts;
-      opts = {radius: 26, blur: 22, minOpacity: 0.12, max: 1.0, maxZoom: 16,
-              gradient: SIGNAL_GRAD};
-    }
-    heatLayer = L.heatLayer(pts, opts).addTo(map);
-  }
+  // Heat: smoothed signal field (cleared when hidden or no data).
+  if (state.showHeat && rows.length) drawField(rows);
+  else clearField();
 
   // Track: one polyline per source file, split at impossible GPS jumps.
   if (trackGroup) { map.removeLayer(trackGroup); trackGroup = null; }
@@ -627,6 +717,9 @@ function initMap() {
   };
   $("fit").onclick = fitAll;
   $("basemap").onchange = e => setBasemap(e.target.value);
+  map.on("moveend zoomend resize", () => {
+    if (state.showHeat) drawField(filtered());
+  });
   $("png-link").addEventListener("click", () => {}); // plain relative link
 
   let qTimer = null;
