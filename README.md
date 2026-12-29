@@ -32,6 +32,21 @@ Requires [uv](https://docs.astral.sh/uv/) and Python ≥ 3.11.
 uv sync
 ```
 
+### Pager payload (optional)
+
+The `ap-survey` payload installs onto the Pager itself over its USB-C /
+management network (the Pager is always `root@172.16.52.1`; password is the
+one you set during first-time setup):
+
+```sh
+tools/install-payload.sh    # copies payload.sh + survey_lib.sh to
+                            # /mmc/root/payloads/user/reconnaissance/ap-survey/
+```
+
+Then on the Pager: **Payloads → reconnaissance → AP Survey**.  Field usage,
+config tunables, and the on-device verification checklist live in
+[payload/ap-survey/README.md](payload/ap-survey/README.md).
+
 ## Quick start
 
 1. **Collect** on the Pager: run NetRider (or Recon → Wigle Mode), or the
