@@ -30,7 +30,7 @@ uv sync
 ## Quick start
 
 1. **Collect** on the Pager: run NetRider (or Recon → Wigle Mode) with the
-   GLiTCH GPS Mod attached. Sessions land in `/mmc/root/loot/wigle/`.
+   glytch GPS Mod attached. Sessions land in `/mmc/root/loot/wigle/`.
 
 2. **Pull** the loot to your workstation (Pager is `root@172.16.52.1`):
 
