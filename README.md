@@ -147,9 +147,12 @@ from WiFi** into a per-device report:
   flagged (one device rotating MACs, or several units of one model).
 
 Outputs: a terminal table, `ble-devices.csv`, and `ble-report.html` —
-every observation as a colored dot, click a device for its track,
-strongest-signal location, and an RSSI-over-time sparkline. Flags:
-`--min-obs N`, `--top N`, `--title`, `--refresh-vendors`.
+every observation as a colored dot, a **viewport-scoped** device list (like
+the WiFi map's AP list: only devices with an observation in the current
+view; a search narrows within that and reports matches outside the view),
+click a device for its track, strongest-signal location, and an
+RSSI-over-time sparkline. Flags: `--min-obs N`, `--top N`, `--title`,
+`--refresh-vendors`.
 
 ## Data format
 

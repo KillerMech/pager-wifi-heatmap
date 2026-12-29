@@ -631,13 +631,24 @@ function renderCard(d, pts) {
 
 // --- device list -----------------------------------------------------------
 let query = "";
+function devMatchesQuery(d, q) {
+  return d.names.toLowerCase().includes(q) || d.mac.toLowerCase().includes(q)
+    || (d.vendor || "").toLowerCase().includes(q);
+}
 function renderList() {
-  const listEl = document.getElementById("dev-list");
+  // Viewport-scoped (like the WiFi map's AP list): only devices with at
+  // least one observation inside the current view are listed, so the list
+  // always mirrors what the map shows.  A search narrows within that.
+  const b = map.getBounds();
   const q = query.toLowerCase();
-  const shown = D.filter(d => !q || devLabel(d).toLowerCase().includes(q)
-    || d.mac.toLowerCase().includes(q) || (d.vendor || "").toLowerCase().includes(q));
-  document.getElementById("dev-count").textContent =
-    `(${shown.length}${q ? " of " + D.length : ""})`;
+  const inView = d => byDev[d.i].some(o => b.contains([o[LAT], o[LON]]));
+  const matches = q ? D.filter(d => devMatchesQuery(d, q)) : D;
+  const shown = matches.filter(inView);
+  const elsewhere = matches.length - shown.length;
+  document.getElementById("dev-count").textContent = q
+    ? `(${shown.length} in view, ${elsewhere} elsewhere)`
+    : `(${shown.length} of ${D.length} in view)`;
+  const listEl = document.getElementById("dev-list");
   listEl.innerHTML = shown.map(d => `
     <div class="dev${d.i === selected ? " sel" : ""}" data-i="${d.i}">
       <span class="dot" style="background:${d.color}"></span>
@@ -646,11 +657,18 @@ function renderList() {
         <div class="meta">${d.names ? esc(d.mac) + " &middot; " : ""}${d.vendor ? esc(d.vendor) + " &middot; " : ""}${d.local ? "randomized" : "public"}</div>
       </span>
       <span class="cts">${d.n_obs}&times;<br>best ${d.brssi}</span>
-    </div>`).join("") || '<div class="dev muted">no devices match</div>';
+    </div>`).join("")
+    || `<div class="dev muted">${!shown.length && q && elsewhere
+        ? `${elsewhere} match${elsewhere > 1 ? "es" : ""} outside the view &mdash; pan or zoom out, or clear the search.`
+        : !shown.length && q
+          ? `No devices match &ldquo;${esc(query)}&rdquo;.`
+          : "No devices in view."}</div>`;
   for (const el of listEl.querySelectorAll(".dev[data-i]")) {
     el.addEventListener("click", () => select(Number(el.dataset.i), true));
   }
 }
+
+map.on("moveend zoomend resize", renderList);  // list follows the viewport
 
 document.getElementById("q").addEventListener("input", e => {
   query = e.target.value.trim();
