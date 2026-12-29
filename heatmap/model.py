@@ -43,10 +43,11 @@ BANDS = ("2.4", "5", "6")
 M_PER_DEG_LAT = 110574.0
 M_PER_DEG_LON_EQ = 111320.0
 
-#: Signal-strength color ramp shared by both renderers: light blue (weak)
-#: through yellow/orange to red (strong).  Reddest = best signal.  Stops are
-#: saturated enough to stay visible over a light basemap.
-SIGNAL_STOPS = ["#9ecae1", "#fee391", "#fd8d3c", "#e31a1c", "#800026"]
+#: Signal-strength color ramp shared by both renderers, weak -> strong:
+#: light blue, blue, green, yellow, orange, red.  Reddest = best signal.
+#: Stops are saturated enough to stay visible over a light basemap; below
+#: the light-blue end the field fades to nothing (no obs, or fringe alpha).
+SIGNAL_STOPS = ["#9ecae1", "#2c7bb6", "#66bd63", "#fee391", "#fd8d3c", "#e31a1c"]
 
 
 def to_epoch(value) -> int | None:

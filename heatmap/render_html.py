@@ -564,6 +564,30 @@ function drawField(rows) {
     blur1d(den, gw, gh, r, false);
   }
 
+  // Stretch the ramp over the CELL-MEAN distribution (2nd-98th percentile,
+  // at least a quarter of the ramp wide), the same semantics as the PNG
+  // renderer, which percentiles its raster.  Cell color is the kernel-
+  // weighted MEAN signal, diluted by weak pass-by obs inside every kernel;
+  // against a fixed absolute scale the core stays yellow and the reds never
+  // appear.  Stretched, the full hue sequence always shows in any view:
+  // red = strongest cell here, through orange/yellow/green/blue to light
+  // blue = weakest; cells with no observations stay transparent ("nothing").
+  const hist = new Int32Array(64);
+  let nCells = 0;
+  for (let i = 0; i < gw * gh; i++) {
+    const d = den[i];
+    if (d <= 1e-4) continue;
+    const b = Math.min(63, Math.max(0, Math.round((num[i] / d) * 63)));
+    hist[b]++;
+    nCells++;
+  }
+  let acc = 0, tlo = 0, thi = 1;
+  for (let b = 0; b < 64; b++) { acc += hist[b]; if (acc >= nCells * 0.02) { tlo = b / 63; break; } }
+  acc = 0;
+  for (let b = 63; b >= 0; b--) { acc += hist[b]; if (acc >= nCells * 0.02) { thi = b / 63; break; } }
+  if (thi - tlo < 0.25) { const mid = (thi + tlo) / 2; tlo = mid - 0.125; thi = mid + 0.125; }
+  const tspan = Math.max(1e-6, thi - tlo);
+
   if (fieldCanvas.width !== gw || fieldCanvas.height !== gh) {
     fieldCanvas.width = gw;
     fieldCanvas.height = gh;
@@ -575,7 +599,9 @@ function drawField(rows) {
     const d = den[i];
     if (d <= 1e-4) continue;  // no observations nearby: stay transparent
     const eff = d / denRef;  // effective observations covering this cell
-    const t = density ? Math.min(1, eff / 8) : num[i] / d;
+    const t = density
+      ? Math.min(1, eff / 8)
+      : Math.max(0, Math.min(1, (num[i] / d - tlo) / tspan));
     const rgb = rampRgb(t);
     // Confidence alpha with a solid floor: a lone observation must still be
     // clearly visible over a light basemap (sparse single-AP views).
