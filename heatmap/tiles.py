@@ -22,24 +22,29 @@ USER_AGENT = (
     "personal/authorized use; +https://github.com/"
 )
 
-#: provider name -> (url template, attribution, subdomains)
+#: provider name -> (url template, attribution, subdomains, max zoom)
+#: CARTO was removed: their raster basemaps now serve an "API KEY REQUIRED"
+#: placeholder to anonymous traffic, which is useless for heatmaps.
 PROVIDERS = {
     "osm": (
         "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
         "\u00a9 OpenStreetMap contributors",
         "",
+        19,
     ),
-    "carto-light": (
-        "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
-        "\u00a9 OpenStreetMap contributors \u00a9 CARTO",
-        "abc",
-    ),
-    "carto-dark": (
-        "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-        "\u00a9 OpenStreetMap contributors \u00a9 CARTO",
-        "abc",
+    "opentopomap": (
+        "https://tile.opentopomap.org/{z}/{x}/{y}.png",
+        "\u00a9 OpenStreetMap contributors, SRTM | \u00a9 "
+        "<a href=\"https://opentopomap.org\">OpenTopoMap</a> (CC-BY-SA)",
+        "",
+        17,
     ),
 }
+
+
+def max_zoom(provider: str) -> int:
+    """Maximum zoom level a provider actually serves."""
+    return PROVIDERS[provider][3]
 
 CACHE_DIR = Path.home() / ".cache" / "pager-wifi-heatmap" / "tiles"
 
@@ -99,7 +104,7 @@ def fit_zoom(
 # ---------------------------------------------------------------------------
 
 def _tile_url(provider: str, z: int, x: int, y: int) -> tuple[str, str]:
-    url_tpl, _, subdomains = PROVIDERS[provider]
+    url_tpl, _, subdomains, _maxz = PROVIDERS[provider]
     sub = subdomains[(x + y) % len(subdomains)] if subdomains else ""
     url = (
         url_tpl.replace("{z}", str(z))
@@ -111,7 +116,7 @@ def _tile_url(provider: str, z: int, x: int, y: int) -> tuple[str, str]:
     return url, sub
 
 
-def fetch_tile(
+def fetch_tile_raw(
     provider: str,
     z: int,
     x: int,
@@ -120,16 +125,16 @@ def fetch_tile(
     timeout: float = 15.0,
     retries: int = 2,
     min_interval: float = 0.04,
-) -> Image.Image:
-    """Fetch one tile (cache-first). Raises :class:`TileError` on failure."""
+) -> bytes:
+    """Fetch one tile (cache-first), returning raw PNG bytes.
+
+    Raises :class:`TileError` on failure.  Used by the local tile proxy.
+    """
     if provider not in PROVIDERS:
         raise TileError(f"unknown tile provider: {provider}")
     cache = CACHE_DIR / provider / str(z) / str(x) / f"{y}.png"
     if cache.exists():
-        try:
-            return Image.open(cache).convert("RGB")
-        except Exception:
-            cache.unlink(missing_ok=True)  # corrupt cache entry; refetch
+        return cache.read_bytes()
     http = session or requests
     url, _ = _tile_url(provider, z, x, y)
     last_err: Exception | None = None
@@ -142,7 +147,7 @@ def fetch_tile(
                 tmp = cache.with_suffix(".tmp")
                 tmp.write_bytes(resp.content)
                 tmp.replace(cache)
-                return Image.open(io_bytes(resp.content)).convert("RGB")
+                return resp.content
             if resp.status_code in (429, 500, 502, 503, 504) and attempt < retries:
                 time.sleep(1.5 * (attempt + 1))
                 continue
@@ -157,10 +162,23 @@ def fetch_tile(
     raise TileError(f"failed to fetch {url}: {last_err}")
 
 
-def io_bytes(content: bytes):
+def fetch_tile(
+    provider: str,
+    z: int,
+    x: int,
+    y: int,
+    session: requests.Session | None = None,
+    timeout: float = 15.0,
+    retries: int = 2,
+    min_interval: float = 0.04,
+) -> Image.Image:
+    """Fetch one tile (cache-first) as a PIL image."""
     import io
 
-    return io.BytesIO(content)
+    return Image.open(io.BytesIO(fetch_tile_raw(
+        provider, z, x, y, session=session, timeout=timeout,
+        retries=retries, min_interval=min_interval,
+    ))).convert("RGB")
 
 
 def composite_tiles(

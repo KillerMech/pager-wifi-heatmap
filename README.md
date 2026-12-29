@@ -48,7 +48,14 @@ uv sync
 
    ```sh
    uv run heatmap render loot/wigle/*.csv -o out/ --title "My survey"
-   open out/map.html
+   ```
+
+5. **View** it. Either open `out/map.html` directly, or — more reliably,
+   since tiles are then proxied through this tool locally instead of fetched
+   by the browser — serve it:
+
+   ```sh
+   uv run heatmap serve out/     # open http://127.0.0.1:8080/map.html
    ```
 
 ## CLI
@@ -57,6 +64,7 @@ uv sync
 heatmap inspect <files|dirs|globs>            summarize loot files
 heatmap render  <files|dirs|globs> -o OUT     render map.html + map.png + stats.txt
 heatmap merge   <files|dirs|globs> -o OUT     merge NetRider CSVs into one canonical file
+heatmap serve   DIR [--port 8080]             serve a rendered dir + local tile proxy
 ```
 
 Useful `render` flags:
@@ -73,7 +81,7 @@ Useful `render` flags:
 | `--mode rssi\|density` | PNG heat: mean RSSI per cell vs unique APs per cell |
 | `--cell-m N` | heat grid cell size (default: auto) |
 | `--no-basemap` | offline PNG (no tile fetch) |
-| `--provider osm\|carto-light\|carto-dark` | tile source |
+| `--provider osm\|opentopomap` | PNG tile source |
 | `--width / --dpi` | PNG size |
 
 The HTML map additionally filters **client-side and instantly**: SSID/BSSID
@@ -109,13 +117,17 @@ MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,CurrentLongit
   are cached under `~/.cache/pager-wifi-heatmap/tiles/`.
 - The HTML loads Leaflet + heat plugin + map tiles from the network; the
   survey data itself is fully embedded in the file.
-- **OSM tile 403s in the browser:** OpenStreetMap's volunteer tile servers
-  block requests that don't follow their usage policy (VPN/proxy exit IPs,
-  request bursts, certain referrer/UA combinations). The HTML map therefore
-  **defaults to CARTO tiles** (same OSM data, built for web apps), shows a
-  warning if tiles fail, and offers "None (data only)" for fully offline use.
-  The PNG renderer fetches tiles server-side with a compliant User-Agent and
-  caches them, so `map.png` is unaffected.
+- **Tile servers and browsers:** OpenStreetMap's tile servers block requests
+  that don't follow their usage policy (VPN/proxy exit IPs, bursts), and
+  CARTO's anonymous raster tiles have been replaced by an "API KEY REQUIRED"
+  placeholder — so CARTO is no longer offered. The PNG renderer fetches tiles
+  with a compliant User-Agent and caches them, so `map.png` is unaffected.
+  For the **HTML map**, the robust path is `heatmap serve out/`: it serves the
+  render directory *and proxies tiles through this tool locally*, so the
+  browser only talks to `localhost` and tiles come through the same compliant
+  fetcher as the PNG renderer. Opened via `file://` instead, the map fetches
+  tiles directly from tile.openstreetmap.org and may hit those blocks; it
+  still works fully (heat, filters, tracks) and offers "None (data only)".
 
 ## Repo layout
 
@@ -123,10 +135,11 @@ MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,CurrentLongit
 heatmap/            the Python package (parser, model, renderers, CLI)
   wigle_csv.py      loot CSV parsing (NetRider + classic dialects)
   model.py          filters, AP summaries, cell-grid aggregation
-  tiles.py          OSM/CARTO tile fetching + Web Mercator projection
+  tiles.py          OSM tile fetching + Web Mercator projection
   render_png.py     static PNG heatmaps (matplotlib + tiles)
   render_html.py    interactive HTML maps (Leaflet + leaflet.heat)
-  cli.py            `heatmap inspect|render|merge`
+  serve.py          local HTTP server + tile proxy (`heatmap serve`)
+  cli.py            `heatmap inspect|render|merge|serve`
 tools/pull-loot.sh  scp loot off the Pager
 tests/              pytest suite + real-data fixtures
 ```

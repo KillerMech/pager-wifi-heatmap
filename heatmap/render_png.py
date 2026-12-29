@@ -55,7 +55,8 @@ def render_png(
     mode:
         ``"rssi"`` (mean signal per cell) or ``"density"`` (unique APs per cell).
     basemap:
-        Fetch OSM/CARTO tiles. ``False`` draws a plain background (offline).
+        Fetch basemap tiles (see :mod:`heatmap.tiles` providers). ``False``
+        draws a plain background (offline).
     bbox:
         Optional ``(west, south, east, north)`` extent override.
 
@@ -73,6 +74,7 @@ def render_png(
     aspect = lat_span / (lon_span * math.cos(math.radians(lat0)))  # h/w in "real" terms
     height = int(max(width * 0.45, min(width * 1.6, width * aspect)))
     z = tiles.fit_zoom(w, s, e, n, width, height)
+    z = min(z, tiles.max_zoom(provider))  # providers cap zoom (e.g. OpenTopoMap 17)
 
     # ---- background -------------------------------------------------------
     tile_errors: list = []

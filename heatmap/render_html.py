@@ -265,9 +265,8 @@ _TEMPLATE = r"""<!doctype html>
   <section>
     <h2>Basemap</h2>
     <select id="basemap">
-      <option value="carto-light" selected>Carto Light (default)</option>
-      <option value="carto-dark">Carto Dark</option>
-      <option value="osm">OpenStreetMap</option>
+      <option value="osm" selected>OpenStreetMap</option>
+      <option value="opentopomap">OpenTopoMap (topo style, zoom &le; 17)</option>
       <option value="none">None (data only, offline)</option>
     </select>
     <div id="tilewarn" class="warn" hidden></div>
@@ -308,14 +307,17 @@ const BANDS = ["2.4", "5", "6"];
 const ENC_BITS = {open:1, wep:2, wpa:4, wpa2:8, wpa3:16, enterprise:32, owe:64, unknown:128, ble:256};
 const ENC_LABELS = {open:"Open", wep:"WEP", wpa:"WPA", wpa2:"WPA2", wpa3:"WPA3",
                     enterprise:"Enterprise", owe:"OWE", unknown:"Unknown", ble:"BLE"};
+const IS_LOCAL = /^https?:$/.test(location.protocol);  // served by `heatmap serve`
 const BASEMAPS = {
-  "carto-light":{url: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png",
-                 attr: '&copy; OpenStreetMap contributors &copy; CARTO', subdomains: "abc"},
-  "carto-dark": {url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png",
-                 attr: '&copy; OpenStreetMap contributors &copy; CARTO', subdomains: "abc"},
-  "osm":        {url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-                 attr: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'},
-  "none":       {url: null, attr: ''}
+  "osm":        {remote: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+                 local: "/tiles/osm/{z}/{x}/{y}.png",
+                 attr: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+                 maxNative: 19},
+  "opentopomap":{remote: "https://tile.opentopomap.org/{z}/{x}/{y}.png",
+                 local: "/tiles/opentopomap/{z}/{x}/{y}.png",
+                 attr: '&copy; OpenStreetMap contributors, SRTM | &copy; OpenTopoMap (CC-BY-SA)',
+                 maxNative: 17},
+  "none":       {remote: null, local: null, attr: ''}
 };
 const M_PER_DEG_LAT = 110574.0, M_PER_DEG_LON_EQ = 111320.0;
 
@@ -532,20 +534,25 @@ let tileErrors = 0;
 function setBasemap(name) {
   if (baseLayer) { baseLayer.off(); map.removeLayer(baseLayer); baseLayer = null; }
   const p = BASEMAPS[name];
-  if (!p.url) return;
+  const url = IS_LOCAL ? p.local : p.remote;
+  if (!url) return;
   tileErrors = 0;
   $("tilewarn").hidden = true;
-  baseLayer = L.tileLayer(p.url, {
-    attribution: p.attr, subdomains: p.subdomains || "abc", maxZoom: 19,
+  baseLayer = L.tileLayer(url, {
+    attribution: p.attr,
+    subdomains: IS_LOCAL ? "" : (p.subdomains || "abc"),
+    maxZoom: 19,
+    maxNativeZoom: p.maxNative || 19,
   });
   baseLayer.on("tileerror", () => {
     tileErrors++;
     if (tileErrors === 8) {
       const w = $("tilewarn");
       w.hidden = false;
-      w.textContent = "Basemap tiles are failing to load (often HTTP 403 — tile-server " +
-        "usage policy, a VPN/proxy, or rate limiting). Heat data, filters and tracks " +
-        "still work; try another basemap, or disable VPN/proxy extensions.";
+      w.textContent = "Basemap tiles are failing to load (tile-server blocks, VPN/proxy " +
+        "exit IPs, or provider key requirements). Heat data, filters and tracks still " +
+        "work. Best fix: run `heatmap serve <dir>` and open the map via its " +
+        "http://127.0.0.1:... URL so tiles are proxied through the tool locally.";
     }
   });
   baseLayer.addTo(map);
@@ -559,7 +566,7 @@ function initMap() {
   map = L.map("map", {zoomControl: false});
   canvasRenderer = L.canvas({padding: 0.3});
   L.control.zoom({position: "topright"}).addTo(map);
-  setBasemap("carto-light");
+  setBasemap("osm");
   fitAll();
 
   // --- wiring ---

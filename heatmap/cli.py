@@ -1,4 +1,4 @@
-"""Command-line interface: ``heatmap inspect|render|merge``.
+"""Command-line interface: ``heatmap inspect|render|merge|serve``.
 
 Examples
 --------
@@ -13,6 +13,11 @@ Render an interactive HTML map plus a PNG::
 Render only one network's coverage::
 
     heatmap render loot/wigle/*.csv -o out/ --ssid-regex 'StMary' --mode ap
+
+Serve a rendered map with a local tile proxy (browsers then fetch tiles
+from localhost, sidestepping tile-server blocks)::
+
+    heatmap serve out/
 """
 
 from __future__ import annotations
@@ -294,6 +299,20 @@ def cmd_merge(args) -> int:
 
 
 # ---------------------------------------------------------------------------
+# serve
+# ---------------------------------------------------------------------------
+
+def cmd_serve(args) -> int:
+    from .serve import serve_forever
+
+    d = Path(args.dir)
+    if not (d / "map.html").exists():
+        print(f"error: {d}/map.html not found — render the map first", file=sys.stderr)
+        return 2
+    return serve_forever(d, args.port)
+
+
+# ---------------------------------------------------------------------------
 # argument parsing
 # ---------------------------------------------------------------------------
 
@@ -352,6 +371,15 @@ def build_parser() -> argparse.ArgumentParser:
     pm.add_argument("paths", nargs="+", help="CSV files, directories, or globs")
     pm.add_argument("-o", "--out", required=True, help="output CSV path")
     pm.set_defaults(func=cmd_merge)
+
+    # serve
+    ps = sub.add_parser(
+        "serve",
+        help="serve a render dir over HTTP with a local basemap-tile proxy",
+    )
+    ps.add_argument("dir", help="render output directory (contains map.html)")
+    ps.add_argument("--port", type=int, default=8080, help="port (default: 8080)")
+    ps.set_defaults(func=cmd_serve)
 
     return p
 
