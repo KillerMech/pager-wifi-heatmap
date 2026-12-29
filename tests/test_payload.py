@@ -475,6 +475,7 @@ def test_payload_band_feedback_dry_run(tmp_path):
     state_dir.mkdir()
     loot_dir = tmp_path / "loot"
     ringlog = tmp_path / "ringtones.log"
+    ledlog = tmp_path / "led.log"
 
     fixture = (FIXTURES / "iw-scan-sample.txt").read_text()
     strong = tmp_path / "scan_strong.txt"
@@ -541,6 +542,7 @@ esac
     stub("STOP_SPINNER", "exit 0\n")
     stub("RINGTONE", f'echo "$*" >> "{ringlog}"\nexit 0\n')
     stub("VIBRATE", f'echo "$*" >> "{ringlog}"\nexit 0\n')
+    stub("LED", f'echo "$*" >> "{ledlog}"\nexit 0\n')
     stub("PROMPT", "exit 0\n")
     stub("ERROR_DIALOG", "exit 0\n")
     stub("MAC_PICKER", "echo 00:11:22:33:44:55\n")
@@ -565,6 +567,14 @@ esac
     assert "RED zone" in out
     assert "BLUE zone" in out
     assert "SIGNAL LOST" in out
+
+    # LED mirrors the bands: cyan while searching, red band + red loss
+    # blinks, blue band, and OFF at cleanup.
+    leds = ledlog.read_text() if ledlog.exists() else ""
+    assert "R 0 G 255 B 255" in leds, leds   # cyan: GPS searching
+    assert "R 255 G 0 B 0" in leds, leds     # red band / loss blinks
+    assert "R 0 G 0 B 255" in leds, leds     # blue band
+    assert "OFF" in leds, leds               # blinks + cleanup
 
     # Only The First was logged (target filter), during the heard phases.
     csvs = sorted(loot_dir.rglob("session.csv"))

@@ -8,7 +8,7 @@
 #
 # Sourced by payload.sh (on-device) and by the test-suite (off-device).
 
-APSW_VERSION="1.0.0"
+APSW_VERSION="1.1.0"
 
 # Tunables; an ap-survey.conf next to the payload may override these before
 # sourcing (KEY=VALUE shell format).

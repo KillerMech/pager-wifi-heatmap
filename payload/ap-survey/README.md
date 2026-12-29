@@ -23,20 +23,23 @@ as Pager-dialect CSV loot that the `heatmap` CLI renders with zero conversion.
    signal to the payload log (`tgt -42dBm | s 23/40 spots 5/8 | best -30
    avg -55 | +2`), and appends gated rows to the session CSV.
 5. **Signal-band feedback** (targeted surveys) — a distinct ringtone +
-   vibration and a colored log line for each map-color band, so you can
-   survey by ear/feel (walk N/S/E/W from the AP and listen):
+   vibration, color-matched LED, and colored log line for each map-color
+   band, so you can survey by ear, feel, and glance (walk N/S/E/W from the
+   AP and listen / watch the LED):
 
-   | Band | RSSI (default) | Alert | Log color |
-   |---|---|---|---|
-   | RED | ≥ -50 dBm | high fast arpeggio | red |
-   | ORANGE | -50 … -60 | high descending | red |
-   | YELLOW | -60 … -67 | mid ascending | yellow |
-   | GREEN | -67 … -74 | two mid notes up | green |
-   | BLUE | -74 … -81 | two low notes down | blue |
-   | LIGHT-BLUE | -81 … -90 | single low note | blue |
-   | **SIGNAL LOST** | target not heard 3 cycles | **urgent low triple pulse** | red `!!` |
-   | reacquired | heard again | two-note up chirp | green |
+   | Band | RSSI (default) | Alert | LED | Log color |
+   |---|---|---|---|---|
+   | RED | ≥ -50 dBm | high fast arpeggio | red | red |
+   | ORANGE | -50 … -60 | high descending | orange | red |
+   | YELLOW | -60 … -67 | mid ascending | yellow | yellow |
+   | GREEN | -67 … -74 | two mid notes up | green | green |
+   | BLUE | -74 … -81 | two low notes down | blue | blue |
+   | LIGHT-BLUE | -81 … -90 | single low note | cyan | blue |
+   | **SIGNAL LOST** | target not heard 3 cycles | **urgent low triple pulse** | 3× red blink → solid red | red `!!` |
+   | reacquired | heard again | two-note up chirp | band color | green |
 
+   While waiting for a GPS fix the LED is cyan; when the heatmap-ready alert
+   fires it blinks green then stays solid green; on exit the LED goes off.
    A band change must persist for 2 consecutive cycles before alerting
    (debounce against boundary jitter); the summary reports your closest
    approach band.  `APSW_BANDS`, `APSW_LOST_CYCLES`, `APSW_BAND_CONFIRM`
@@ -116,7 +119,9 @@ stubbed DuckyScript commands).  These need a real Pager to confirm:
 7. **Loot**: session CSV renders with `heatmap render` and per-AP views look
    right; `meta.json` is valid JSON.
 8. `LOG` color names (red/yellow/green/blue) exist in the current theme
-   (worst case: adjust `band_color`/LOG colors in `payload.sh`).  The
-   undocumented `LED` command is deliberately not used — if its syntax can
-   be discovered on-device, a color-matched LED would be a nice glance-down
-   visual for walking surveys.
+   (worst case: adjust `band_color`/LOG colors in `payload.sh`).  The LED
+   wiring uses `LED R <0-255> G <0-255> B <0-255>` / `LED OFF` — the syntax
+   used by community payloads in hak5/wifipineapplepager-payloads (verdandi,
+   BUTTON_COMBO) — confirm the RGB form on-device; if only the named
+   shortcuts (`LED R`, `LED G`) work, `led_set` is the one function to
+   adjust.

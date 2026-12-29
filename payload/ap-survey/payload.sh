@@ -5,6 +5,8 @@
 #   for a good heatmap.  Writes Pager-dialect CSV loot straight to
 #   /root/loot/ap-survey/ - render it with the heatmap CLI.
 # Author: KillerMech <support@cashewsec.com>
+# Version: 1.1
+# Category: reconnaissance
 
 # ap-survey payload: bash + DuckyScript UI, all data work in survey_lib.sh
 # (awk only - no python3 dependency on the device).
@@ -81,6 +83,7 @@ cleanup() {
     [ -n "$LISTENER_PID" ] && kill "$LISTENER_PID" 2>/dev/null
     [ -n "$GPS_PID" ] && kill "$GPS_PID" 2>/dev/null
     [ "$SPINNER_ON" = 1 ] && command -v STOP_SPINNER >/dev/null 2>&1 && STOP_SPINNER >/dev/null 2>&1
+    command -v LED >/dev/null 2>&1 && LED OFF >/dev/null 2>&1
     write_meta "${STOP_REASON:-interrupted}"
     rm -rf "$WORK" 2>/dev/null
     return 0
@@ -143,13 +146,48 @@ play_tone() {  # play_tone RTTTL - ringtone+vibration, never fatal
         VIBRATE "$1" >/dev/null 2>&1 || true
 }
 
+# LED feedback (syntax per community payloads in hak5/wifipineapplepager-
+# payloads: `LED R <0-255> G <0-255> B <0-255>` and `LED OFF`; e.g. the
+# verdandi and BUTTON_COMBO payloads).  Never fatal: if LED is unavailable
+# everything else still works.
+led_set() {  # led_set R G B
+    command -v LED >/dev/null 2>&1 || return 0
+    LED R "$1" G "$2" B "$3" >/dev/null 2>&1 || true
+}
+
+led_band() {  # band index -> color-matched LED (mirrors the map ramp)
+    case "$1" in
+        0) led_set 255 0 0 ;;     # red
+        1) led_set 255 165 0 ;;   # orange
+        2) led_set 255 255 0 ;;   # yellow
+        3) led_set 0 255 0 ;;     # green
+        4) led_set 0 0 255 ;;     # blue
+        5) led_set 0 165 255 ;;   # light blue (cyan)
+    esac
+}
+
+led_blink() {  # led_blink R G B COUNT - blink, then leave solid
+    command -v LED >/dev/null 2>&1 || return 0
+    local i=0
+    while [ "$i" -lt "$4" ]; do
+        LED R "$1" G "$2" B "$3" >/dev/null 2>&1 || true
+        sleep 0.15
+        LED OFF >/dev/null 2>&1 || true
+        sleep 0.15
+        i=$((i + 1))
+    done
+    led_set "$1" "$2" "$3"
+}
+
 notify_band() {  # notify_band BAND RSSI
     play_tone "$(band_tone "$1")"
+    led_band "$1"
     LOG "$(band_color "$1")" ">> $(band_name "$1") zone: $2 dBm"
 }
 
-notify_lost() {  # very distinct: urgent low triple pulse
+notify_lost() {  # very distinct: urgent low triple pulse + blinking LED
     play_tone "APSWLost:d=8,o=3,b=120:4c,16p,4c,16p,4c"
+    led_blink 255 0 0 3  # blinks, then stays solid red while lost
     LOG red "!! SIGNAL LOST - target not heard for $APSW_LOST_CYCLES cycles - at/past the coverage edge"
 }
 
@@ -352,6 +390,7 @@ fi
 # --- wait for the first GPS fix (B cancels) ---------------------------------
 
 start_listener
+led_set 0 255 255  # cyan: searching for GPS
 fixwait_end=$(( $(date +%s) + APSW_FIX_WAIT_S ))
 if command -v START_SPINNER >/dev/null 2>&1; then
     START_SPINNER "Waiting for GPS"
@@ -516,6 +555,7 @@ while :; do
             RINGTONE vibrate "SurveyDone:d=4,o=5,b=160:8c,8e,8g,8c" >/dev/null 2>&1 ||
                 VIBRATE "SurveyDone:d=4,o=5,b=160:8c,8e,8g,8c" >/dev/null 2>&1 || true
         fi
+        led_blink 0 255 0 3  # green blink, then solid green = area complete
         resp=$(CONFIRMATION_DIALOG "Heatmap-ready. Stop here?") || resp=0
         if [ "$resp" = "${DUCKYSCRIPT_USER_CONFIRMED:-1}" ]; then
             STOP_REASON="enough"
